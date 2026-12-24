@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en-GB">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bear the Truth | Market briefing</title>
+<style>
+body{font:1rem/1.6 system-ui,sans-serif;max-width:42rem;margin:3rem auto;padding:0 1.25rem;color:#17212a}
+h1{line-height:1.1} audio{width:100%;margin:0.75rem 0} a{color:#174c76} article{padding:1rem 0;border-bottom:1px solid #ccd5dd}
+</style>
+<main>
+<h1>Bear the Truth</h1>
+<p>UK and global market briefings</p>
+<a href="feed.xml">Subscribe via RSS</a>
+<section id="episodes" aria-label="Episodes" aria-live="polite">Loading episodes…</section>
+</main>
+<script type="module">
+const episodes = document.querySelector('#episodes');
+try {
+  const response = await fetch('./feed.xml');
+  if (!response.ok) throw new Error('Feed unavailable');
+  const feed = new DOMParser().parseFromString(await response.text(), 'application/xml');
+  if (feed.querySelector('parsererror') || !feed.querySelector('rss > channel')) throw new Error('Invalid feed');
+  const items = [...feed.querySelectorAll('channel > item')];
+  episodes.textContent = items.length ? '' : 'No episodes published yet.';
+  for (const item of items) {
+    const enclosure = item.querySelector('enclosure');
+    if (!enclosure || enclosure.getAttribute('type') !== 'audio/mpeg') continue;
+    const url = new URL(enclosure.getAttribute('url'), location.href);
+    if (url.protocol !== 'https:' || url.origin !== location.origin) continue;
+    const article = document.createElement('article');
+    const title = document.createElement('h2');
+    title.textContent = item.querySelector('title')?.textContent || 'Market briefing';
+    const description = document.createElement('p');
+    description.textContent = item.querySelector('description')?.textContent || '';
+    const player = document.createElement('audio');
+    player.controls = true;
+    player.preload = 'none';
+    player.src = url.href;
+    player.setAttribute('aria-label', title.textContent);
+    article.append(title, description, player);
+    episodes.append(article);
+  }
+  if (items.length && !episodes.childElementCount) episodes.textContent = 'No playable episodes available.';
+} catch {
+  episodes.textContent = 'The episode feed is temporarily unavailable.';
+}
+</script>
+</html>
