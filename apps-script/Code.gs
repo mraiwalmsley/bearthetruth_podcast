@@ -1,0 +1,1261 @@
+const PODCAST_REPO = 'mraiwalmsley/bearthetruth_podcast';
+const PODCAST_BRANCH = 'main';
+const PODCAST_SITE = 'https://mraiwalmsley.github.io/bearthetruth_podcast/';
+const NEWS_SHEET_ID = '1BSAEYOtako_GY23ekqb6g9gWfElFOBywbMU1J2zJc7c';
+const PODCAST_MODEL = 'gemini-3.8-flash-tts';
+const PODCAST_VOICE = 'Ludo';
+const PODCAST_TZ = 'Europe/London';
+const PODCAST_MAX_ATTEMPTS = 2;
+
+
+// ==================================================
+// AUTOMATIC AUDIO SCHEDULE
+// ==================================================
+
+function scheduledPodcastBriefing() {
+  try {
+    handoverPrivateRecordings_();
+  } catch (error) {
+    console.log('Recording handover failed: ' + error.message);
+  }
+
+  const time = Utilities.formatDate(
+    new Date(), PODCAST_TZ, 'HHmm'
+  );
+
+  const morning = time >= '0815' && time < '1200';
+  const evening = time >= '2130' && time <= '2359';
+
+  if (morning || evening) {
+    generatePrivateNewsBriefing();
+  }
+}
+
+function installPodcastAudioSchedule() {
+  const handler = 'scheduledPodcastBriefing';
+
+  ScriptApp.getProjectTriggers()
+    .filter(t => t.getHandlerFunction() === handler)
+    .forEach(t => ScriptApp.deleteTrigger(t));
+
+  ScriptApp.newTrigger(handler)
+    .timeBased()
+    .everyMinutes(15)
+    .create();
+
+  console.log('Podcast audio schedule installed.');
+}
+
+// Run this once after saving. It sends the stored 25 December recording
+// to the podcast site and deletes the Drive copy only after the MP3 is live.
+function releaseStoredBriefing() {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    try {
+      handoverPrivateRecordings_();
+    } catch (error) {
+      console.log(error.message);
+    }
+    if (attempt < 9) Utilities.sleep(20000);
+  }
+  console.log('Release check finished. The Drive file is removed only after the public MP3 is live.');
+}
+
+
+// ==================================================
+// GENERATE PRIVATE NEWS BRIEFING
+// ==================================================
+
+function generatePrivateNewsBriefing() {
+  const lock = LockService.getScriptLock();
+
+  if (!lock.tryLock(1000)) return;
+
+  const now = new Date();
+  const date = Utilities.formatDate(
+    now, PODCAST_TZ, 'yyyy-MM-dd'
+  );
+
+  const hour = Number(
+    Utilities.formatDate(now, PODCAST_TZ, 'H')
+  );
+
+  const edition = hour >= 21 ? 'evening' : 'morning';
+  const session = edition === 'evening'
+    ? 'UK Evening'
+    : 'UK Morning';
+
+  const props = PropertiesService.getScriptProperties();
+  const attemptKey = 'PODCAST_ATTEMPTS_' + edition;
+
+  try {
+    const key = props.getProperty('GEMINI_API_KEY');
+
+    if (!key) {
+      throw new Error('Missing Gemini API key.');
+    }
+
+    if (
+      podcastLogStatus_(date, session) === 'GENERATED' ||
+      podcastLogStatus_(date, session) === 'QUEUED' ||
+      podcastLogStatus_(date, session) === 'PUBLISHED' ||
+      podcastMp3Live_(date, edition) ||
+      queueFileExists_(date, edition)
+    ) {
+      console.log('Already generated: ' + date + ' ' + session);
+      return;
+    }
+
+    const ss = SpreadsheetApp.openById(NEWS_SHEET_ID);
+    const sheet = ss.getSheetByName('News_Feed');
+    const rows = sheet.getDataRange().getDisplayValues();
+    const headers = rows.shift();
+
+    const col = name => {
+      const i = headers.indexOf(name);
+
+      if (i === -1) {
+        throw new Error('Missing column: ' + name);
+      }
+
+      return i;
+    };
+
+    const stories = rows.filter(row =>
+      row[col('Date')].trim() === date &&
+      row[col('Session')].trim() === session
+    );
+
+    // Wait until Gemini confirms the edition is complete.
+    if (!podcastEditionReady_(date, session, stories.length)) {
+      return;
+    }
+
+    const ids = stories.map(row => row[col('ID')].trim());
+
+    if (ids.some(id => !id) ||
+        new Set(ids).size !== ids.length) {
+      throw new Error('Missing or duplicate article IDs.');
+    }
+
+    if (stories.some(row =>
+      !row[col('Headline')].trim() ||
+      !row[col('Summary')].trim()
+    )) {
+      throw new Error('Incomplete article.');
+    }
+
+    const day = Number(
+      Utilities.formatDate(now, PODCAST_TZ, 'd')
+    );
+
+    const suffix = day >= 11 && day <= 13
+      ? 'th'
+      : ({1:'st', 2:'nd', 3:'rd'}[day % 10] || 'th');
+
+    const month = Utilities.formatDate(
+      now, PODCAST_TZ, 'MMMM'
+    );
+
+    const transcript = [
+      'Welcome to Bear the Truth.',
+      'Here is your ' + edition +
+        ' investment news briefing for the ' +
+        day + suffix + ' of ' + month + '.',
+
+      ...stories.map(row =>
+        row[col('Headline')].trim().replace(/[.!?]+$/, '') +
+        '.\n\n' +
+        row[col('Summary')].trim()
+      ),
+
+      'That concludes your Bear the Truth briefing.',
+      'Thank you for listening.'
+    ].join('\n\n');
+
+    if (transcript.length > 12000) {
+      throw new Error('Transcript exceeds length limit.');
+    }
+
+    // Maximum two audio API attempts per edition per day.
+    let attempts = JSON.parse(
+      props.getProperty(attemptKey) || '{}'
+    );
+
+    if (attempts.date !== date) {
+      attempts = {date: date, count: 0};
+    }
+
+    if (attempts.count >= PODCAST_MAX_ATTEMPTS) {
+      console.log('Audio retry limit reached.');
+      return;
+    }
+
+    attempts.count += 1;
+
+    props.setProperty(
+      attemptKey, JSON.stringify(attempts)
+    );
+
+    const bytes = generatePodcastWav_(transcript, key);
+    const copy = briefingCopy_(date, session);
+
+    try {
+      queuePodcastWav_(copy, bytes);
+      logPodcastQueued_(date, session, stories.length, bytes);
+      console.log('PASS: Briefing queued.');
+      console.log('Stories: ' + stories.length);
+      console.log('Not saved to Drive.');
+    } catch (queueError) {
+      const folderId = props.getProperty('PODCAST_FOLDER_ID');
+      if (!folderId) throw queueError;
+      const file = DriveApp.getFolderById(folderId).createFile(
+        Utilities.newBlob(
+          bytes,
+          'audio/wav',
+          'BearTheTruth-' + date + '-' + edition + '.wav'
+        )
+      );
+      logPodcastAudio_(date, session, stories.length, file, bytes);
+      console.log('GitHub queue failed. One private copy kept until it can be sent.');
+      console.log(queueError.message);
+    }
+
+  } catch (error) {
+    try {
+      logPodcastError_(date, session);
+    } catch (loggingError) {
+      console.log('Unable to update Audio_Log.');
+    }
+
+    throw error;
+
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+
+// ==================================================
+// SEND A FINISHED RECORDING TO THE PODCAST SITE
+// ==================================================
+
+function handoverPrivateRecordings_() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return;
+
+  try {
+    const sheet = SpreadsheetApp.openById(NEWS_SHEET_ID)
+      .getSheetByName('Audio_Log');
+    if (!sheet) return;
+
+    const rows = sheet.getDataRange().getDisplayValues();
+    let waiting = 0;
+
+    for (let i = 1; i < rows.length; i++) {
+      const row = rows[i];
+      const date = String(row[0] || '').trim();
+      const session = String(row[1] || '').trim();
+      const status = String(row[2] || '').trim();
+
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+      if (session !== 'UK Morning' && session !== 'UK Evening') continue;
+      if (status !== 'GENERATED' && status !== 'QUEUED') continue;
+
+      waiting += 1;
+      const edition = session === 'UK Evening' ? 'evening' : 'morning';
+      const live = podcastMp3Live_(date, edition);
+      const driveId = String(row[6] || '').trim();
+
+      if (live) {
+        if (driveId) deleteDriveFileForever_(driveId);
+        markPodcastRow_(row, 'PUBLISHED', '', live, '');
+        console.log('Public MP3 live. Drive copy removed. ' + live);
+        continue;
+      }
+
+      if (status === 'QUEUED' || queueFileExists_(date, edition)) {
+        if (status !== 'QUEUED') {
+          markPodcastRow_(row, 'QUEUED', driveId, '', '');
+        }
+        console.log('Waiting for the public MP3. Drive copy kept. ' + date + ' ' + edition);
+        continue;
+      }
+
+      if (!driveId) continue;
+
+      const bytes = DriveApp.getFileById(driveId).getBlob().getBytes();
+      if (bytes.length > 8000000) {
+        throw new Error('Recording is too large to queue.');
+      }
+      validatePodcastWav_(bytes);
+      queuePodcastWav_(briefingCopy_(date, session), bytes);
+      markPodcastRow_(row, 'QUEUED', driveId, '', '');
+      console.log('Queued existing recording. No new Drive file. ' + date + ' ' + edition);
+    }
+
+    if (!waiting) console.log('No private recordings waiting.');
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function briefingCopy_(date, session) {
+  const edition = session === 'UK Evening' ? 'evening' : 'morning';
+  const parts = date.split('-');
+  const months = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December'
+  ];
+  const month = months[Number(parts[1]) - 1];
+  const day = String(Number(parts[2]));
+  const title = day + ' ' + month + ' ' + parts[0] + ' · ' + session + ' Briefing';
+  let description = 'The ' + day + ' ' + month + ' ' + edition + ' briefing.';
+
+  const sheet = SpreadsheetApp.openById(NEWS_SHEET_ID)
+    .getSheetByName('News_Feed');
+  const rows = sheet.getDataRange().getDisplayValues();
+  const headers = rows.shift();
+  const dateCol = headers.indexOf('Date');
+  const sessionCol = headers.indexOf('Session');
+  const headlineCol = headers.indexOf('Headline');
+
+  if (dateCol !== -1 && sessionCol !== -1 && headlineCol !== -1) {
+    const headlines = rows
+      .filter(row =>
+        String(row[dateCol]).trim() === date &&
+        String(row[sessionCol]).trim() === session
+      )
+      .map(row => String(row[headlineCol]).trim().replace(/\s+/g, ' '))
+      .filter(Boolean);
+    if (headlines.length) {
+      description = 'The ' + day + ' ' + month + ' ' + edition +
+        ' briefing covers ' + headlines.join('; ') + '.';
+    }
+  }
+
+  if (description.length > 500) {
+    description = description.slice(0, 497) + '...';
+  }
+  if (!title.trim() || title.length > 150) {
+    throw new Error('Episode title is invalid.');
+  }
+  return {date: date, edition: edition, session: session, title: title, description: description};
+}
+
+function queuePodcastWav_(meta, bytes) {
+  if (!bytes || bytes.length < 1000 || bytes.length > 8000000) {
+    throw new Error('Recording is outside the queue size limit.');
+  }
+
+  const token = PropertiesService.getScriptProperties()
+    .getProperty('PODCAST_GITHUB_TOKEN');
+  if (!token) throw new Error('Set PODCAST_GITHUB_TOKEN in Script Properties.');
+
+  const ref = podcastGit_(token, 'get', '/git/ref/heads/' + PODCAST_BRANCH);
+  const parent = ref.object.sha;
+  const commit = podcastGit_(token, 'get', '/git/commits/' + parent);
+  const blob = podcastGit_(token, 'post', '/git/blobs', {
+    encoding: 'base64',
+    content: Utilities.base64Encode(bytes)
+  });
+
+  if (!blob.sha || !/^[a-f0-9]{40}$/.test(blob.sha)) {
+    throw new Error('GitHub did not accept the audio.');
+  }
+
+  const tree = podcastGit_(token, 'post', '/git/trees', {
+    base_tree: commit.tree.sha,
+    tree: [{
+      path: 'queue/' + meta.date + '-' + meta.edition + '.json',
+      mode: '100644',
+      type: 'blob',
+      content: JSON.stringify({
+        date: meta.date,
+        edition: meta.edition,
+        title: meta.title,
+        description: meta.description,
+        wavBlob: blob.sha
+      })
+    }]
+  });
+
+  const next = podcastGit_(token, 'post', '/git/commits', {
+    message: 'Queue podcast ' + meta.date + ' ' + meta.edition,
+    tree: tree.sha,
+    parents: [parent]
+  });
+
+  podcastGit_(
+    token, 'patch', '/git/refs/heads/' + PODCAST_BRANCH,
+    {sha: next.sha, force: false}
+  );
+}
+
+function queueFileExists_(date, edition) {
+  const token = PropertiesService.getScriptProperties()
+    .getProperty('PODCAST_GITHUB_TOKEN');
+  if (!token) return false;
+
+  const response = UrlFetchApp.fetch(
+    'https://api.github.com/repos/' + PODCAST_REPO +
+      '/contents/queue/' + date + '-' + edition + '.json?ref=' + PODCAST_BRANCH,
+    {
+      muteHttpExceptions: true,
+      headers: {
+        Authorization: 'Bearer ' + token,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28'
+      }
+    }
+  );
+  return response.getResponseCode() === 200;
+}
+
+function podcastMp3Live_(date, edition) {
+  const url = PODCAST_SITE + 'episodes/' + date + '-' + edition + '.mp3';
+  const response = UrlFetchApp.fetch(url, {
+    muteHttpExceptions: true,
+    followRedirects: true
+  });
+  if (response.getResponseCode() !== 200) return '';
+  const bytes = response.getContent();
+  if (!bytes || bytes.length < 1000 || bytes.length > 5000000) return '';
+  if (bytes[0] !== 0x49 && bytes[0] !== 0xFF) return '';
+  return url;
+}
+
+function deleteDriveFileForever_(id) {
+  if (!/^[A-Za-z0-9_-]{10,150}$/.test(id)) {
+    throw new Error('Unexpected Drive file id.');
+  }
+  const response = UrlFetchApp.fetch(
+    'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id),
+    {
+      method: 'delete',
+      muteHttpExceptions: true,
+      headers: {Authorization: 'Bearer ' + ScriptApp.getOAuthToken()}
+    }
+  );
+  const code = response.getResponseCode();
+  if (code !== 204 && code !== 200 && code !== 404) {
+    throw new Error('Drive delete HTTP ' + code);
+  }
+}
+
+function podcastLogStatus_(date, session) {
+  const sheet = SpreadsheetApp.openById(NEWS_SHEET_ID)
+    .getSheetByName('Audio_Log');
+  if (!sheet) return '';
+  const rows = sheet.getDataRange().getDisplayValues();
+  for (let i = 1; i < rows.length; i++) {
+    if (rows[i][0] === date && rows[i][1] === session) {
+      return String(rows[i][2] || '').trim();
+    }
+  }
+  return '';
+}
+
+function markPodcastRow_(row, status, driveId, url, error) {
+  writePodcastLog_([
+    row[0],
+    row[1],
+    status,
+    row[3],
+    row[4],
+    row[5],
+    driveId,
+    url,
+    row[8] || PODCAST_VOICE,
+    row[9] || PODCAST_MODEL,
+    row[10] || Utilities.formatDate(
+      new Date(), PODCAST_TZ, 'yyyy-MM-dd HH:mm:ss'
+    ),
+    error || ''
+  ]);
+}
+
+function logPodcastQueued_(date, session, count, bytes) {
+  writePodcastLog_([
+    date,
+    session,
+    'QUEUED',
+    count,
+    podcastWavDuration_(bytes),
+    bytes.length,
+    '',
+    '',
+    PODCAST_VOICE,
+    PODCAST_MODEL,
+    Utilities.formatDate(
+      new Date(), PODCAST_TZ, 'yyyy-MM-dd HH:mm:ss'
+    ),
+    ''
+  ]);
+}
+
+
+// ==================================================
+// GEMINI COMPLETION CHECK
+// ==================================================
+
+function podcastEditionReady_(date, session, count) {
+  const sheet = SpreadsheetApp.openById(NEWS_SHEET_ID)
+    .getSheetByName('Briefing_Status');
+
+  if (!sheet) {
+    console.log('Waiting: Briefing_Status missing.');
+    return false;
+  }
+
+  const rows = sheet.getDataRange().getDisplayValues();
+
+  const matches = rows.slice(1).filter(row =>
+    row[0].trim() === date &&
+    row[1].trim() === session
+  );
+
+  if (matches.length !== 1) {
+    console.log('Waiting: No unique completion record.');
+    return false;
+  }
+
+  const record = matches[0];
+
+  if (record[2].trim() !== 'READY') {
+    console.log('Briefing status: ' + record[2]);
+    return false;
+  }
+
+  if (Number(record[3]) !== count || count < 1) {
+    console.log('Waiting: Article count mismatch.');
+    return false;
+  }
+
+  if (!record[4].trim()) {
+    console.log('Waiting: Completion time missing.');
+    return false;
+  }
+
+  console.log('PASS: Edition ready. ' + count + ' stories.');
+  return true;
+}
+
+
+// ==================================================
+// GEMINI LUDO AUDIO
+// ==================================================
+
+function generatePodcastWav_(transcript, key) {
+  const response = UrlFetchApp.fetch(
+    'https://generativelanguage.googleapis.com/v1beta/models/' +
+    PODCAST_MODEL + ':generateContent',
+    {
+      method: 'post',
+      contentType: 'application/json',
+      headers: {'x-goog-api-key': key},
+      muteHttpExceptions: true,
+      payload: JSON.stringify({
+        contents: [{
+          parts: [{text: transcript}]
+        }],
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: {
+                voiceName: PODCAST_VOICE
+              }
+            }
+          }
+        }
+      })
+    }
+  );
+
+  if (response.getResponseCode() !== 200) {
+    throw new Error(
+      'Gemini HTTP ' + response.getResponseCode()
+    );
+  }
+
+  const result = JSON.parse(response.getContentText());
+
+  const audio = (
+    result.candidates?.[0]?.content?.parts || []
+  ).find(p => p.inlineData?.data)?.inlineData;
+
+  if (!audio ||
+      String(audio.mimeType).toLowerCase() !== 'audio/wav') {
+    throw new Error('Expected WAV audio.');
+  }
+
+  const bytes = Utilities.base64Decode(audio.data);
+
+  validatePodcastWav_(bytes);
+
+  return bytes;
+}
+
+function validatePodcastWav_(bytes) {
+  const signature = (offset, length) =>
+    bytes.slice(offset, offset + length)
+      .map(b => String.fromCharCode(b & 255))
+      .join('');
+
+  if (
+    bytes.length < 1000 ||
+    signature(0, 4) !== 'RIFF' ||
+    signature(8, 4) !== 'WAVE' ||
+    podcastWavDuration_(bytes) === ''
+  ) {
+    throw new Error('Invalid WAV recording.');
+  }
+}
+
+function podcastWavDuration_(bytes) {
+  const u32 = p =>
+    (bytes[p] & 255) +
+    (bytes[p + 1] & 255) * 256 +
+    (bytes[p + 2] & 255) * 65536 +
+    (bytes[p + 3] & 255) * 16777216;
+
+  let byteRate = 0;
+  let dataSize = 0;
+
+  for (let p = 12; p + 8 <= bytes.length;) {
+    const type = bytes.slice(p, p + 4)
+      .map(b => String.fromCharCode(b & 255))
+      .join('');
+
+    const size = u32(p + 4);
+
+    if (p + 8 + size > bytes.length) break;
+
+    if (type === 'fmt ' && size >= 16) {
+      byteRate = u32(p + 16);
+    }
+
+    if (type === 'data') {
+      dataSize += size;
+    }
+
+    p += 8 + size + (size % 2);
+  }
+
+  return byteRate > 0 && dataSize > 0
+    ? Math.round(dataSize / byteRate)
+    : '';
+}
+
+
+// ==================================================
+// PRIVATE PODCAST FOLDER
+// ==================================================
+
+function setupPodcastFolder() {
+  const props = PropertiesService.getScriptProperties();
+  const existing = props.getProperty('PODCAST_FOLDER_ID');
+
+  if (existing) {
+    const folder = DriveApp.getFolderById(existing);
+    console.log('Folder already exists: ' + folder.getUrl());
+    return;
+  }
+
+  const folder = DriveApp.createFolder('BearTheTruth Podcast');
+
+  props.setProperty('PODCAST_FOLDER_ID', folder.getId());
+
+  console.log('PASS: Podcast folder created.');
+  console.log(folder.getUrl());
+}
+
+
+// ==================================================
+// AUDIO RECORDING LOG
+// ==================================================
+
+function setupPodcastAudioLog() {
+  const ss = SpreadsheetApp.openById(NEWS_SHEET_ID);
+
+  if (ss.getSheetByName('Audio_Log')) {
+    console.log('Audio_Log already exists.');
+    return;
+  }
+
+  const sheet = ss.insertSheet('Audio_Log');
+
+  const headers = [
+    'Date', 'Session', 'Status', 'Story_Count',
+    'Duration_Seconds', 'File_Size_Bytes',
+    'Drive_File_ID', 'Recording_URL',
+    'Voice', 'Model', 'Generated_At', 'Error'
+  ];
+
+  sheet.getRange(1, 1, 1, headers.length)
+    .setValues([headers])
+    .setFontWeight('bold');
+
+  sheet.setFrozenRows(1);
+  sheet.autoResizeColumns(1, headers.length);
+
+  console.log('PASS: Audio_Log created.');
+}
+
+function podcastAlreadyLogged_(date, session, fileId) {
+  const sheet = SpreadsheetApp.openById(NEWS_SHEET_ID)
+    .getSheetByName('Audio_Log');
+
+  return sheet.getDataRange().getDisplayValues()
+    .slice(1)
+    .some(row =>
+      row[0] === date &&
+      row[1] === session &&
+      row[2] === 'GENERATED' &&
+      row[6] === fileId
+    );
+}
+
+function logPodcastAudio_(date, session, count, file, bytes) {
+  const record = [
+    date,
+    session,
+    'GENERATED',
+    count,
+    podcastWavDuration_(bytes),
+    bytes.length,
+    file.getId(),
+    file.getUrl(),
+    PODCAST_VOICE,
+    PODCAST_MODEL,
+    Utilities.formatDate(
+      file.getDateCreated(),
+      PODCAST_TZ,
+      'yyyy-MM-dd HH:mm:ss'
+    ),
+    ''
+  ];
+
+  writePodcastLog_(record);
+
+  console.log('PASS: Audio recording logged.');
+}
+
+function logPodcastError_(date, session) {
+  const record = [
+    date, session, 'ERROR', '', '', '', '', '',
+    PODCAST_VOICE,
+    PODCAST_MODEL,
+    Utilities.formatDate(
+      new Date(), PODCAST_TZ, 'yyyy-MM-dd HH:mm:ss'
+    ),
+    'Generation or logging failed. Check Apps Script executions.'
+  ];
+
+  writePodcastLog_(record);
+}
+
+function writePodcastLog_(record) {
+  const sheet = SpreadsheetApp.openById(NEWS_SHEET_ID)
+    .getSheetByName('Audio_Log');
+
+  const rows = sheet.getDataRange().getDisplayValues();
+
+  const index = rows.findIndex((row, i) =>
+    i > 0 &&
+    row[0] === record[0] &&
+    row[1] === record[1]
+  );
+
+  if (
+    index >= 0 &&
+    rows[index][2] === 'GENERATED' &&
+    record[2] === 'ERROR'
+  ) {
+    return;
+  }
+
+  const target = index >= 0
+    ? index + 1
+    : sheet.getLastRow() + 1;
+
+  sheet.getRange(target, 1).setNumberFormat('@');
+
+  sheet.getRange(target, 1, 1, record.length)
+    .setValues([record]);
+}
+
+
+// ==================================================
+// SAFE CONFIGURATION CHECK
+// ==================================================
+
+function checkPodcastSetup() {
+  const props = PropertiesService.getScriptProperties();
+  const ss = SpreadsheetApp.openById(NEWS_SHEET_ID);
+
+  const required = [
+    'GEMINI_API_KEY',
+    'PODCAST_FOLDER_ID',
+    'PODCAST_GITHUB_TOKEN'
+  ];
+
+  required.forEach(name => {
+    if (!props.getProperty(name)) {
+      throw new Error('Missing property: ' + name);
+    }
+    console.log('PASS: ' + name + ' configured.');
+  });
+
+  ['News_Feed', 'Briefing_Status', 'Audio_Log']
+    .forEach(name => {
+      if (!ss.getSheetByName(name)) {
+        throw new Error('Missing tab: ' + name);
+      }
+      console.log('PASS: ' + name + ' exists.');
+    });
+
+  const folder = DriveApp.getFolderById(
+    props.getProperty('PODCAST_FOLDER_ID')
+  );
+
+  console.log('PASS: Podcast folder accessible.');
+  console.log(folder.getUrl());
+
+  const triggers = ScriptApp.getProjectTriggers();
+
+  const audioTriggers = triggers.filter(t =>
+    t.getHandlerFunction() === 'scheduledPodcastBriefing'
+  );
+
+  if (audioTriggers.length !== 1) {
+    throw new Error(
+      'Expected one audio trigger; found ' +
+      audioTriggers.length
+    );
+  }
+
+  console.log('PASS: One audio schedule installed.');
+
+  const pending = props.getProperty(
+    'PODCAST_APPROVED_EPISODE'
+  );
+
+  console.log(
+    pending
+      ? 'WARNING: An existing publication approval is pending.'
+      : 'PASS: No pending publication approval.'
+  );
+
+  console.log('Setup check complete.');
+  console.log('No audio generated or published.');
+}
+
+
+// ==================================================
+// PRIVATE TEST FUNCTIONS
+// ==================================================
+
+function checkGeminiAudioModels() {
+  const key = PropertiesService.getScriptProperties()
+    .getProperty('GEMINI_API_KEY');
+
+  if (!key) throw new Error('Missing Gemini API key.');
+
+  let url =
+    'https://generativelanguage.googleapis.com/v1beta/models';
+
+  let count = 0;
+
+  while (url) {
+    const response = UrlFetchApp.fetch(url, {
+      headers: {'x-goog-api-key': key},
+      muteHttpExceptions: true
+    });
+
+    if (response.getResponseCode() !== 200) {
+      throw new Error(
+        'Gemini HTTP ' + response.getResponseCode()
+      );
+    }
+
+    const result = JSON.parse(response.getContentText());
+
+    (result.models || []).forEach(model => {
+      if (/tts/i.test(model.name)) {
+        console.log(model.name);
+        count++;
+      }
+    });
+
+    url = result.nextPageToken
+      ? 'https://generativelanguage.googleapis.com/v1beta/models?pageToken=' +
+        encodeURIComponent(result.nextPageToken)
+      : '';
+  }
+
+  console.log('Audio models found: ' + count);
+  console.log('No audio generated.');
+}
+
+function testLudoAudio() {
+  const props = PropertiesService.getScriptProperties();
+  const key = props.getProperty('GEMINI_API_KEY');
+
+  if (!key) throw new Error('Missing Gemini API key.');
+
+  const folder = DriveApp.getFolderById(
+    props.getProperty('PODCAST_FOLDER_ID')
+  );
+
+  const bytes = generatePodcastWav_(
+    'Welcome to Bear the Truth. Your daily investment news briefing, bringing you the stories that matter.',
+    key
+  );
+
+  const file = folder.createFile(
+    Utilities.newBlob(
+      bytes,
+      'audio/wav',
+      'BearTheTruth-Ludo-Private-Test.wav'
+    )
+  );
+
+  console.log('PASS: WAV audio generated.');
+  console.log('File size: ' + bytes.length + ' bytes');
+  console.log('Private recording: ' + file.getUrl());
+  console.log('Not published.');
+}
+
+function previewPodcastNews() {
+  const now = new Date();
+
+  const date = Utilities.formatDate(
+    now, PODCAST_TZ, 'yyyy-MM-dd'
+  );
+
+  const hour = Number(
+    Utilities.formatDate(now, PODCAST_TZ, 'H')
+  );
+
+  const session = hour >= 21
+    ? 'UK Evening'
+    : 'UK Morning';
+
+  const sheet = SpreadsheetApp.openById(NEWS_SHEET_ID)
+    .getSheetByName('News_Feed');
+
+  const rows = sheet.getDataRange().getDisplayValues();
+  const headers = rows.shift();
+
+  const dateCol = headers.indexOf('Date');
+  const sessionCol = headers.indexOf('Session');
+  const headlineCol = headers.indexOf('Headline');
+
+  const stories = rows.filter(row =>
+    row[dateCol] === date &&
+    row[sessionCol] === session
+  );
+
+  console.log('Date: ' + date);
+  console.log('Edition: ' + session);
+  console.log('Stories found: ' + stories.length);
+
+  stories.forEach((row, i) => {
+    console.log((i + 1) + '. ' + row[headlineCol]);
+  });
+
+  console.log('Preview only. No audio generated.');
+}
+
+
+// ==================================================
+// EXISTING APPROVED GITHUB PODCAST PUBLISHER
+// ==================================================
+
+function publishApprovedPodcastEpisode() {
+  const lock = LockService.getScriptLock();
+
+  if (!lock.tryLock(1000)) return;
+
+  try {
+    const properties = PropertiesService.getScriptProperties();
+
+    const raw = properties.getProperty(
+      'PODCAST_APPROVED_EPISODE'
+    );
+
+    if (!raw) return;
+
+    const episode = JSON.parse(raw);
+    const path = podcastEpisodePath_(episode);
+
+    const token = properties.getProperty(
+      'PODCAST_GITHUB_TOKEN'
+    );
+
+    if (!token) {
+      throw new Error('Set PODCAST_GITHUB_TOKEN in Script Properties.');
+    }
+
+    const ref = podcastGit_(
+      token, 'get', '/git/ref/heads/' + PODCAST_BRANCH
+    );
+
+    const parent = ref.object.sha;
+
+    const commit = podcastGit_(
+      token, 'get', '/git/commits/' + parent
+    );
+
+    const current = podcastGit_(
+      token, 'get', '/contents/feed.xml?ref=' + parent
+    );
+
+    const xml = Utilities.newBlob(
+      Utilities.base64Decode(current.content)
+    ).getDataAsString('UTF-8');
+
+    const document = XmlService.parse(xml);
+
+    const channel = document.getRootElement()
+      .getChild('channel');
+
+    if (!channel) throw new Error('Missing RSS channel.');
+
+    const url = PODCAST_SITE + path;
+
+    if (channel.getChildren('item').some(item =>
+      item.getChildText('guid') === url
+    )) {
+      if (
+        properties.getProperty('PODCAST_APPROVED_EPISODE') === raw
+      ) {
+        properties.deleteProperty('PODCAST_APPROVED_EPISODE');
+      }
+
+      console.log('Episode already published.');
+      return;
+    }
+
+    const file = DriveApp.getFileById(episode.fileId);
+
+    if (
+      !/\.mp3$/i.test(file.getName()) ||
+      file.getMimeType() !== 'audio/mpeg'
+    ) {
+      throw new Error('Approved Drive file must be an MP3.');
+    }
+
+    const bytes = file.getBlob().getBytes();
+
+    if (bytes.length < 1000 || bytes.length > 5000000) {
+      throw new Error('MP3 is outside the publishing size limit.');
+    }
+
+    const item = XmlService.createElement('item');
+
+    for (const [name, value] of [
+      ['title', episode.title.trim()],
+      ['description', episode.description.trim()],
+      ['pubDate', new Date().toUTCString()]
+    ]) {
+      item.addContent(
+        XmlService.createElement(name).setText(value)
+      );
+    }
+
+    item.addContent(
+      XmlService.createElement('guid')
+        .setAttribute('isPermaLink', 'false')
+        .setText(url)
+    );
+
+    item.addContent(
+      XmlService.createElement('enclosure')
+        .setAttribute('url', url)
+        .setAttribute('type', 'audio/mpeg')
+        .setAttribute('length', String(bytes.length))
+    );
+
+    const first = channel.getChild('item');
+
+    if (first) {
+      channel.addContent(channel.indexOf(first), item);
+    } else {
+      channel.addContent(item);
+    }
+
+    const blob = podcastGit_(
+      token, 'post', '/git/blobs',
+      {
+        encoding: 'base64',
+        content: Utilities.base64Encode(bytes)
+      }
+    );
+
+    const tree = podcastGit_(
+      token, 'post', '/git/trees',
+      {
+        base_tree: commit.tree.sha,
+        tree: [
+          {
+            path: path,
+            mode: '100644',
+            type: 'blob',
+            sha: blob.sha
+          },
+          {
+            path: 'feed.xml',
+            mode: '100644',
+            type: 'blob',
+            content: XmlService.getPrettyFormat()
+              .format(document)
+          }
+        ]
+      }
+    );
+
+    const next = podcastGit_(
+      token, 'post', '/git/commits',
+      {
+        message: 'Publish podcast ' +
+          episode.date + ' ' + episode.edition,
+        tree: tree.sha,
+        parents: [parent]
+      }
+    );
+
+    if (
+      properties.getProperty('PODCAST_APPROVED_EPISODE') !== raw
+    ) {
+      throw new Error('Approval changed during publication.');
+    }
+
+    podcastGit_(
+      token, 'patch',
+      '/git/refs/heads/' + PODCAST_BRANCH,
+      {sha: next.sha, force: false}
+    );
+
+    if (
+      properties.getProperty('PODCAST_APPROVED_EPISODE') === raw
+    ) {
+      properties.deleteProperty('PODCAST_APPROVED_EPISODE');
+    }
+
+    console.log('Episode committed. GitHub Pages will deploy it.');
+
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function installApprovedPodcastPublisher() {
+  const handler = 'publishApprovedPodcastEpisode';
+
+  if (!PropertiesService.getScriptProperties()
+    .getProperty('PODCAST_GITHUB_TOKEN')) {
+    throw new Error('Set PODCAST_GITHUB_TOKEN first.');
+  }
+
+  const lock = LockService.getScriptLock();
+
+  if (!lock.tryLock(1000)) return;
+
+  try {
+    if (!ScriptApp.getProjectTriggers().some(trigger =>
+      trigger.getHandlerFunction() === handler
+    )) {
+      ScriptApp.newTrigger(handler)
+        .timeBased()
+        .everyMinutes(15)
+        .create();
+    }
+
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function podcastEpisodePath_(episode) {
+  if (
+    !episode ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(episode.date || '') ||
+    !['morning', 'evening'].includes(episode.edition) ||
+    !/^[a-zA-Z0-9_-]{10,150}$/.test(episode.fileId || '') ||
+    typeof episode.title !== 'string' ||
+    !episode.title.trim() ||
+    episode.title.length > 150 ||
+    typeof episode.description !== 'string' ||
+    !episode.description.trim() ||
+    episode.description.length > 600
+  ) {
+    throw new Error('Invalid approved episode.');
+  }
+
+  const date = new Date(episode.date + 'T00:00:00Z');
+
+  if (
+    isNaN(date.getTime()) ||
+    date.toISOString().slice(0, 10) !== episode.date
+  ) {
+    throw new Error('Invalid episode calendar date.');
+  }
+
+  return 'episodes/' +
+    episode.date + '-' + episode.edition + '.mp3';
+}
+
+function podcastGit_(token, method, path, payload) {
+  const options = {
+    method: method,
+    muteHttpExceptions: true,
+    followRedirects: false,
+    headers: {
+      Authorization: 'Bearer ' + token,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28'
+    }
+  };
+
+  if (payload !== undefined) {
+    options.contentType = 'application/json';
+    options.payload = JSON.stringify(payload);
+  }
+
+  const response = UrlFetchApp.fetch(
+    'https://api.github.com/repos/' + PODCAST_REPO + path,
+    options
+  );
+
+  const status = response.getResponseCode();
+
+  if (status < 200 || status >= 300) {
+    throw new Error(
+      'GitHub request failed: ' +
+      method + ' ' + path + ' HTTP ' + status
+    );
+  }
+
+  return JSON.parse(response.getContentText());
+}
+
+function checkPodcastGitHubConnection() {
+  const token = PropertiesService.getScriptProperties()
+    .getProperty('PODCAST_GITHUB_TOKEN');
+
+  if (!token) {
+    throw new Error('PODCAST_GITHUB_TOKEN is missing.');
+  }
+
+  const ref = podcastGit_(
+    token, 'get', '/git/ref/heads/' + PODCAST_BRANCH
+  );
+
+  if (!ref.object || !ref.object.sha) {
+    throw new Error('Podcast branch could not be verified.');
+  }
+
+  console.log('GitHub connection verified. No files were published.');
+}
