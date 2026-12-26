@@ -2,6 +2,7 @@
 const PODCAST_REPO = 'mraiwalmsley/bearthetruth_podcast';
 const PODCAST_BRANCH = 'main';
 const PODCAST_SITE = 'https://mraiwalmsley.github.io/bearthetruth_podcast/';
+const ITUNES_NS = 'http://www.itunes.com/dtds/podcast-1.0.dtd';
 
 function publishApprovedPodcastEpisode() {
   const lock = LockService.getScriptLock();
@@ -25,7 +26,6 @@ function publishApprovedPodcastEpisode() {
     if (!channel) throw new Error('Missing RSS channel.');
     const url = PODCAST_SITE + path;
     if (channel.getChildren('item').some(item => item.getChildText('guid') === url)) {
-      // Also covers a retry after GitHub committed but Apps Script lost the response.
       if (properties.getProperty('PODCAST_APPROVED_EPISODE') === raw) {
         properties.deleteProperty('PODCAST_APPROVED_EPISODE');
       }
@@ -55,6 +55,14 @@ function publishApprovedPodcastEpisode() {
       .setAttribute('url', url)
       .setAttribute('type', 'audio/mpeg')
       .setAttribute('length', String(bytes.length)));
+
+    // Optional duration for Spotify / podcast apps
+    if (Number.isFinite(episode.seconds) && episode.seconds > 0 && episode.seconds < 3600) {
+      const dur = XmlService.createElement('duration', ITUNES_NS);
+      dur.setText(String(Math.round(episode.seconds)));
+      item.addContent(dur);
+    }
+
     const first = channel.getChild('item');
     if (first) channel.addContent(channel.indexOf(first), item);
     else channel.addContent(item);
@@ -77,7 +85,6 @@ function publishApprovedPodcastEpisode() {
     if (properties.getProperty('PODCAST_APPROVED_EPISODE') !== raw) {
       throw new Error('Approval changed during publication.');
     }
-    // A concurrent edit creates a non-fast-forward update and prevents publication.
     podcastGit_(token, 'patch', '/git/refs/heads/' + PODCAST_BRANCH, {sha: next.sha, force: false});
     if (properties.getProperty('PODCAST_APPROVED_EPISODE') === raw) {
       properties.deleteProperty('PODCAST_APPROVED_EPISODE');
