@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:atom="http://www.w3.org/2005/Atom">
   <channel>
-    <title>Bear the Truth</title>
+    <title>BearTheTruth - Daily News</title>
     <link>https://mraiwalmsley.github.io/bearthetruth_podcast/</link>
     <description>Short UK and global market briefings from Bear the Truth.</description>
     <language>en-GB</language>
-    <itunes:owner><itunes:name>Bear the Truth</itunes:name><itunes:email>bearthetruth1974@gmail.com</itunes:email></itunes:owner>
+    <itunes:owner><itunes:name>BearTheTruth - Daily News</itunes:name><itunes:email>bearthetruth1974@gmail.com</itunes:email></itunes:owner>
     <atom:link href="https://mraiwalmsley.github.io/bearthetruth_podcast/feed.xml" rel="self" type="application/rss+xml" />
     <item>
       <title>23 December 2026 · UK Evening Briefing</title>
