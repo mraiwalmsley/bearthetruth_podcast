@@ -2,47 +2,118 @@
 <html lang="en-GB">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Bear the Truth | Market briefing</title>
+<title>BearTheTruth - Daily News</title>
 <style>
-body{font:1rem/1.6 system-ui,sans-serif;max-width:42rem;margin:3rem auto;padding:0 1.25rem;color:#17212a}
-h1{line-height:1.1} audio{width:100%;margin:0.75rem 0} a{color:#174c76} article{padding:1rem 0;border-bottom:1px solid #ccd5dd}
+  body{font:16px/1.5 system-ui,sans-serif;margin:0;background:#f4f7fb;color:#17212a}
+  main{max-width:40rem;margin:0 auto;padding:1.5rem 1rem 3rem}
+  h1{font-size:1.7rem;line-height:1.15;margin:0 0 .25rem}
+  .lede{margin:0 0 1rem;color:#475569}
+  a{color:#1746c7}
+  article{background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:1rem;margin:0 0 .75rem}
+  h2{font-size:1.05rem;line-height:1.3;margin:0}
+  article p{margin:.4rem 0 .8rem;color:#334155}
+  .row{display:flex;align-items:center;gap:.75rem}
+  button.play{width:52px;height:52px;flex:0 0 auto;border:0;border-radius:14px;background:#1746c7;color:#fff;display:grid;place-items:center;padding:0}
+  input[type=range]{width:100%;accent-color:#1746c7;height:22px;margin:0}
+  .times{display:flex;justify-content:space-between;font-variant-numeric:tabular-nums;font-size:.85rem;color:#475569}
+  .spotify{display:inline-block;margin-top:.7rem;font-size:.9rem}
 </style>
 <main>
-<h1>Bear the Truth</h1>
-<p>UK and global market briefings</p>
+<h1>BearTheTruth - Daily News</h1>
+<p class="lede">UK and global market briefings</p>
 <a href="feed.xml">Subscribe via RSS</a>
 <section id="episodes" aria-label="Episodes" aria-live="polite">Loading episodes…</section>
 </main>
 <script type="module">
-const episodes = document.querySelector('#episodes');
+const episodes = document.querySelector("#episodes");
+const spotifyShow = "https://open.spotify.com/show/1zhFCnbb4gIQ8DUMzCNQop";
+const clock = (seconds) => {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const whole = Math.floor(seconds);
+  return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0");
+};
 try {
-  const response = await fetch('./feed.xml');
-  if (!response.ok) throw new Error('Feed unavailable');
-  const feed = new DOMParser().parseFromString(await response.text(), 'application/xml');
-  if (feed.querySelector('parsererror') || !feed.querySelector('rss > channel')) throw new Error('Invalid feed');
-  const items = [...feed.querySelectorAll('channel > item')];
-  episodes.textContent = items.length ? '' : 'No episodes published yet.';
+  const response = await fetch("./feed.xml", { cache: "no-cache" });
+  if (!response.ok) throw new Error("Feed unavailable");
+  const feed = new DOMParser().parseFromString(await response.text(), "application/xml");
+  if (feed.querySelector("parsererror") || !feed.querySelector("rss > channel")) throw new Error("Invalid feed");
+  const items = [...feed.querySelectorAll("channel > item")];
+  episodes.textContent = items.length ? "" : "No episodes published yet.";
   for (const item of items) {
-    const enclosure = item.querySelector('enclosure');
-    if (!enclosure || enclosure.getAttribute('type') !== 'audio/mpeg') continue;
-    const url = new URL(enclosure.getAttribute('url'), location.href);
-    if (url.protocol !== 'https:' || url.origin !== location.origin) continue;
-    const article = document.createElement('article');
-    const title = document.createElement('h2');
-    title.textContent = item.querySelector('title')?.textContent || 'Market briefing';
-    const description = document.createElement('p');
-    description.textContent = item.querySelector('description')?.textContent || '';
-    const player = document.createElement('audio');
-    player.controls = true;
-    player.preload = 'none';
-    player.src = url.href;
-    player.setAttribute('aria-label', title.textContent);
-    article.append(title, description, player);
+    const enclosure = item.querySelector("enclosure");
+    if (!enclosure || enclosure.getAttribute("type") !== "audio/mpeg") continue;
+    const url = new URL(enclosure.getAttribute("url"), location.href);
+    if (url.protocol !== "https:" || url.origin !== location.origin) continue;
+    const titleText = item.querySelector("title")?.textContent || "Market briefing";
+    const article = document.createElement("article");
+    const title = document.createElement("h2");
+    title.textContent = titleText;
+    const description = document.createElement("p");
+    description.textContent = item.querySelector("description")?.textContent || "";
+    const row = document.createElement("div");
+    row.className = "row";
+    const button = document.createElement("button");
+    button.className = "play";
+    button.type = "button";
+    button.setAttribute("aria-label", "Play " + titleText);
+    button.innerHTML = '<svg width="22" height="22" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M6 3.5v13l11-6.5z"/></svg>';
+    const track = document.createElement("div");
+    track.style.flex = "1";
+    const range = document.createElement("input");
+    range.type = "range";
+    range.min = "0";
+    range.max = "0";
+    range.step = "0.1";
+    range.value = "0";
+    range.setAttribute("aria-label", "Playback position");
+    const times = document.createElement("div");
+    times.className = "times";
+    const current = document.createElement("span");
+    const total = document.createElement("span");
+    current.textContent = "0:00";
+    total.textContent = "0:00";
+    times.append(current, total);
+    track.append(range, times);
+    const audio = document.createElement("audio");
+    audio.preload = "metadata";
+    audio.src = url.href;
+    audio.style.cssText = "position:absolute;width:1px;height:1px;overflow:hidden";
+    button.addEventListener("click", () => {
+      if (!audio.paused) return audio.pause();
+      audio.play().catch(() => { button.disabled = true; });
+    });
+    audio.addEventListener("loadedmetadata", () => {
+      if (Number.isFinite(audio.duration)) {
+        range.max = String(audio.duration);
+        total.textContent = clock(audio.duration);
+      }
+    });
+    audio.addEventListener("timeupdate", () => {
+      range.value = String(audio.currentTime || 0);
+      current.textContent = clock(audio.currentTime);
+    });
+    audio.addEventListener("play", () => {
+      button.setAttribute("aria-label", "Pause " + titleText);
+      button.innerHTML = '<svg width="22" height="22" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M5 4h4v12H5zm6 0h4v12h-4z"/></svg>';
+    });
+    audio.addEventListener("pause", () => {
+      button.setAttribute("aria-label", "Play " + titleText);
+      button.innerHTML = '<svg width="22" height="22" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M6 3.5v13l11-6.5z"/></svg>';
+    });
+    range.addEventListener("input", () => { audio.currentTime = Number(range.value); });
+    const spotify = document.createElement("a");
+    spotify.className = "spotify";
+    spotify.href = spotifyShow;
+    spotify.target = "_blank";
+    spotify.rel = "noreferrer";
+    spotify.textContent = "Listen on Spotify";
+    row.append(button, track);
+    article.append(title, description, row, spotify, audio);
     episodes.append(article);
   }
-  if (items.length && !episodes.childElementCount) episodes.textContent = 'No playable episodes available.';
+  if (items.length && !episodes.childElementCount) episodes.textContent = "No playable episodes available.";
 } catch {
-  episodes.textContent = 'The episode feed is temporarily unavailable.';
+  episodes.textContent = "The episode feed is temporarily unavailable.";
 }
 </script>
 </html>
