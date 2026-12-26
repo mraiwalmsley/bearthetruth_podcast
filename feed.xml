@@ -8,6 +8,14 @@
     <itunes:owner><itunes:name>BearTheTruth - Daily News</itunes:name><itunes:email>bearthetruth1974@gmail.com</itunes:email></itunes:owner>
     <atom:link href="https://mraiwalmsley.github.io/bearthetruth_podcast/feed.xml" rel="self" type="application/rss+xml" />
     <item>
+      <title>25 December 2026 · UK Evening Briefing</title>
+      <description>The 25 December evening briefing covers Western exchanges shut for Christmas Day as Tokyo core CPI hits 3.1% and Shanghai copper premiums jump; Germany clears Tesla's acquisition of selected EMAG precision-manufacturing assets.</description>
+      <guid isPermaLink="false">https://mraiwalmsley.github.io/bearthetruth_podcast/episodes/2026-12-25-evening.mp3</guid>
+      <pubDate>Sat, 26 Dec 2026 21:15:58 GMT</pubDate>
+      <itunes:duration>1:44</itunes:duration>
+      <enclosure url="https://mraiwalmsley.github.io/bearthetruth_podcast/episodes/2026-12-25-evening.mp3" length="836396" type="audio/mpeg" />
+    </item>
+    <item>
       <title>23 December 2026 · UK Evening Briefing</title>
       <description>The 23 December evening briefing covers the Imperial Brands takeover proposal and the FTSE 100’s pre-Christmas session. Narrated with Google’s Ludo voice.</description>
       <guid isPermaLink="false">https://mraiwalmsley.github.io/bearthetruth_podcast/episodes/2026-12-23-evening.mp3</guid>
