@@ -6,12 +6,17 @@
     <description>Short UK and global market briefings from Bear the Truth.</description>
     <language>en-GB</language>
     <itunes:owner><itunes:name>Bear the Truth</itunes:name><itunes:email>bearthetruth1974@gmail.com</itunes:email></itunes:owner>
+    <itunes:author>Bear the Truth</itunes:author>
+    <itunes:explicit>false</itunes:explicit>
+    <itunes:category text="Business"/>
+    <itunes:category text="News"/>
     <atom:link href="https://mraiwalmsley.github.io/bearthetruth_podcast/feed.xml" rel="self" type="application/rss+xml" />
     <item>
       <title>23 December 2026 · UK Evening Briefing</title>
       <description>The 23 December evening briefing covers the Imperial Brands takeover proposal and the FTSE 100’s pre-Christmas session. Narrated with Google’s Ludo voice.</description>
       <guid isPermaLink="false">https://mraiwalmsley.github.io/bearthetruth_podcast/episodes/2026-12-23-evening.mp3</guid>
       <pubDate>Thu, 24 Dec 2026 17:08:05 +0000</pubDate>
+      <itunes:duration>104</itunes:duration>
       <enclosure url="https://mraiwalmsley.github.io/bearthetruth_podcast/episodes/2026-12-23-evening-corrected.mp3" length="671852" type="audio/mpeg" />
     </item>
   </channel>
