@@ -1,6 +1,9 @@
 name: Publish briefing
 
 on:
+  workflow_dispatch:
+  schedule:
+    - cron: "47 9,13,22,23 * * *"
   push:
     branches:
       - main
@@ -9,6 +12,7 @@ on:
 
 permissions:
   contents: write
+  pages: write
 
 concurrency:
   group: publish-briefing
@@ -21,21 +25,32 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Check for pending recordings
+        id: pending
+        run: |
+          if compgen -G "queue/*.json" > /dev/null; then echo "yes=true" >> "$GITHUB_OUTPUT"; fi
+
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        if: steps.pending.outputs.yes == 'true'
+        run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
 
       - name: Use the latest main
+        if: steps.pending.outputs.yes == 'true'
         run: |
           git fetch origin main
           git checkout main
           git pull --ff-only origin main
 
       - name: Convert the queued briefing
+        if: steps.pending.outputs.yes == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 .github/scripts/publish_queue.py
 
       - name: Commit the MP3 and remove the queue
+        if: steps.pending.outputs.yes == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ -z "$(git status --porcelain -- feed.xml episodes queue)" ]; then
             echo "Nothing to publish."
@@ -46,3 +61,20 @@ jobs:
           git add -- feed.xml episodes queue
           git commit -m "Publish briefing MP3"
           git push origin main
+
+      - name: Reconcile Pages with main after bot pushes or failed builds
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for wait in 0 15 45; do
+            sleep "$wait"
+            if curl -fsSL --max-time 30 -H "Cache-Control: no-cache" "https://mraiwalmsley.github.io/bearthetruth_podcast/feed.xml?check=$(git rev-parse HEAD)" | cmp -s - feed.xml; then
+              exit 0
+            fi
+            gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds" && exit 0
+          done
+          echo "::error::Pages build request failed"
+          exit 1
+
+      - name: Report outstanding failures
+        run: test ! -f "$RUNNER_TEMP/podcast-failed"
