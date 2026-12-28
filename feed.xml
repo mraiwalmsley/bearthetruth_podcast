@@ -6,6 +6,12 @@
     <description>Short UK and global market briefings from Bear the Truth.</description>
     <language>en-GB</language>
     <itunes:owner><itunes:name>BearTheTruth - Daily News</itunes:name><itunes:email>bearthetruth1974@gmail.com</itunes:email></itunes:owner>
+    <itunes:author>BearTheTruth</itunes:author>
+    <itunes:explicit>false</itunes:explicit>
+    <itunes:category text="Business">
+      <itunes:category text="Investing"/>
+    </itunes:category>
+    <itunes:image href="https://mraiwalmsley.github.io/bearthetruth_podcast/cover.png"/>
     <atom:link href="https://mraiwalmsley.github.io/bearthetruth_podcast/feed.xml" rel="self" type="application/rss+xml" />
     <item>
       <title>28 December 2026 · UK Morning Briefing</title>
