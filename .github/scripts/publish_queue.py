@@ -10,6 +10,12 @@ import json
 import os
 import re
 import subprocess
+import time
+import tempfile
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from xml.sax.saxutils import escape
+import xml.etree.ElementTree as ET
 import urllib.request
 from email.utils import formatdate
 from pathlib import Path
@@ -23,12 +29,7 @@ REPO = os.environ.get("PODCAST_REPO", "mraiwalmsley/bearthetruth_podcast")
 
 
 def xml_escape(value):
-    return (
-        str(value)
-        .replace("&", "&")
-        .replace("<", "<")
-        .replace(">", ">")
-    )
+    return escape(str(value))
 
 
 def valid_meta(meta):
@@ -105,7 +106,7 @@ def convert(wav_bytes, destination):
         text=True,
     )
     match = re.search(r"Duration:\s+(\d+):(\d+):(\d+)", probe.stderr)
-    if not match:
+    if probe.returncode or not match:
         destination.unlink(missing_ok=True)
         raise SystemExit("MP3 duration could not be read")
     hours, minutes, secs = (int(part) for part in match.groups())
@@ -123,13 +124,16 @@ def insert_item(xml, item, guid):
 
 def item_xml(meta, episode_path, size, seconds):
     url = SITE + episode_path
+    # A delayed upload must never supersede a more recent edition.
+    hour = 8 if meta["edition"] == "morning" else 21
+    slot = datetime.fromisoformat(meta["date"]).replace(hour=hour, tzinfo=ZoneInfo("Europe/London"))
     minutes, secs = divmod(max(seconds, 0), 60)
     return (
         "    <item>\n"
         f"      <title>{xml_escape(meta['title'].strip())}</title>\n"
         f"      <description>{xml_escape(meta['description'].strip())}</description>\n"
         f"      <guid isPermaLink=\"false\">{xml_escape(url)}</guid>\n"
-        f"      <pubDate>{formatdate(usegmt=True)}</pubDate>\n"
+        f"      <pubDate>{formatdate(slot.timestamp(), usegmt=True)}</pubDate>\n"
         f"      <itunes:duration>{minutes}:{secs:02d}</itunes:duration>\n"
         f"      <enclosure url=\"{xml_escape(url)}\" length=\"{size}\" "
         "type=\"audio/mpeg\" />\n"
@@ -142,29 +146,50 @@ def main():
     if not files:
         print("No queued briefings.")
         return
-    xml = FEED.read_text(encoding="utf-8")
     for path in files:
-        meta = json.loads(path.read_text(encoding="utf-8"))
-        if not valid_meta(meta):
-            raise SystemExit(f"Invalid queue file: {path.name}")
-        episode = f"episodes/{meta['date']}-{meta['edition']}.mp3"
-        guid = SITE + episode
-        destination = ROOT / episode
-        if guid in xml and destination.exists():
-            path.unlink()
-            print(f"Already published: {episode}")
-            continue
-        wav = download_blob(meta["wavBlob"])
-        EPISODES.mkdir(exist_ok=True)
-        seconds = convert(wav, destination)
-        xml = insert_item(
-            xml,
-            item_xml(meta, episode, destination.stat().st_size, seconds),
-            guid,
-        )
+        for attempt in range(1, 4):
+            try:
+                publish_one(path)
+                break
+            except (Exception, SystemExit) as exc:
+                print(f"::warning::Publication attempt {attempt} for {path.name}: {type(exc).__name__}")
+                if attempt < 3:
+                    time.sleep(5 * attempt)
+                else:
+                    print(f"::error::Retaining {path.name} for recovery")
+                    Path(os.environ.get("RUNNER_TEMP", "/tmp"), "podcast-failed").touch()
+
+
+def publish_one(path):
+    xml = FEED.read_text(encoding="utf-8")
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    if not valid_meta(meta) or path.name != f"{meta['date']}-{meta['edition']}.json":
+        raise SystemExit(f"Invalid queue file: {path.name}")
+    episode = f"episodes/{meta['date']}-{meta['edition']}.mp3"
+    guid = SITE + episode
+    destination = ROOT / episode
+    if guid in xml and destination.exists():
         path.unlink()
-        print(f"Prepared {episode} ({seconds}s, {destination.stat().st_size} bytes)")
-    FEED.write_text(xml, encoding="utf-8")
+        print(f"Already published: {episode}")
+        return
+    wav = download_blob(meta["wavBlob"])
+    EPISODES.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+        candidate = Path(temp) / destination.name
+        seconds = convert(wav, candidate)
+        if seconds <= 0:
+            raise ValueError("Empty recording")
+        size = candidate.stat().st_size
+        xml = insert_item(xml, item_xml(meta, episode, size, seconds), guid)
+        matches = [e for e in ET.fromstring(xml).iter("enclosure") if e.get("url") == guid]
+        if len(matches) != 1 or matches[0].get("length") != str(size):
+            raise ValueError("Inconsistent RSS enclosure")
+        updated = Path(temp) / "feed.xml"
+        updated.write_text(xml, encoding="utf-8")
+        candidate.replace(destination)
+        updated.replace(FEED)
+    path.unlink()
+    print(f"Prepared {episode} ({seconds}s, {destination.stat().st_size} bytes)")
 
 
 if __name__ == "__main__":

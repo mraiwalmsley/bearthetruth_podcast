@@ -6,6 +6,10 @@ const PODCAST_MODEL = 'gemini-3.8-flash-tts';
 const PODCAST_VOICE = 'Ludo';
 const PODCAST_TZ = 'Europe/London';
 const PODCAST_MAX_ATTEMPTS = 2;
+// 24 MB becomes 32 MB in base64, below the 50 MB Apps Script POST limit.
+// At 24 kHz mono PCM16 this is 500 seconds, about 4 MB at 64 kbps.
+const PODCAST_WAV_LIMIT = 24000000;
+const PODCAST_UPLOAD_ATTEMPTS = 5;
 
 
 // ==================================================
@@ -46,20 +50,10 @@ function installPodcastAudioSchedule() {
   console.log('Podcast audio schedule installed.');
 }
 
-// Run this once after saving. It sends the stored 25 December recording
-// to the podcast site and deletes the Drive copy only after the MP3 is live.
+// Reconcile existing audio only. Never spend another TTS request.
 function releaseStoredBriefing() {
-  for (let attempt = 0; attempt < 10; attempt++) {
-    try {
-      handoverPrivateRecordings_();
-    } catch (error) {
-      console.log(error.message);
-    }
-    if (attempt < 9) Utilities.sleep(20000);
-  }
-  console.log('Release check finished. The Drive file is removed only after the public MP3 is live.');
+  handoverPrivateRecordings_();
 }
-
 
 // ==================================================
 // GENERATE PRIVATE NEWS BRIEFING
@@ -215,7 +209,7 @@ function generatePrivateNewsBriefing() {
           'BearTheTruth-' + date + '-' + edition + '.wav'
         )
       );
-      logPodcastAudio_(date, session, stories.length, file, bytes);
+      logPodcastAudio_(date, session, stories.length, file, bytes, queueError);
       console.log('GitHub queue failed. One private copy kept until it can be sent.');
       console.log(queueError.message);
     }
@@ -263,34 +257,52 @@ function handoverPrivateRecordings_() {
 
       waiting += 1;
       const edition = session === 'UK Evening' ? 'evening' : 'morning';
-      const live = podcastMp3Live_(date, edition);
       const driveId = String(row[6] || '').trim();
-
-      if (live) {
-        if (driveId) deleteDriveFileForever_(driveId);
-        markPodcastRow_(row, 'PUBLISHED', '', live, '');
-        console.log('Public MP3 live. Drive copy removed. ' + live);
-        continue;
-      }
-
-      if (status === 'QUEUED' || queueFileExists_(date, edition)) {
-        if (status !== 'QUEUED') {
-          markPodcastRow_(row, 'QUEUED', driveId, '', '');
+      const props = PropertiesService.getScriptProperties();
+      const key = 'PUBLISH_' + date + '_' + edition;
+      const state = JSON.parse(props.getProperty(key) || '{}');
+      if (state.next > Date.now()) continue;
+      try {
+        const live = podcastMp3Live_(date, edition);
+        if (live) {
+          markPodcastRow_(row, 'PUBLISHED', driveId, live, '');
+          props.deleteProperty(key);
+          console.log('Published ' + live);
+          continue;
         }
-        console.log('Waiting for the public MP3. Drive copy kept. ' + date + ' ' + edition);
-        continue;
+        // A consumed queue can precede Pages by several minutes. A queued
+        // recording already has a Git blob. Never resynthesise it.
+        if (queueFileExists_(date, edition) || status === 'QUEUED') {
+          state.since = state.since || Date.now();
+          const late = Date.now() - state.since >= 45 * 60000;
+          const note = late ? 'Waiting for RSS and MP3. Check Publish briefing and Pages jobs.' : '';
+          if (status !== 'QUEUED' || note !== String(row[11] || ''))
+            markPodcastRow_(row, 'QUEUED', driveId, row[7], note);
+          props.setProperty(key, JSON.stringify(state));
+          continue;
+        }
+        if (!driveId) throw Error('Missing fallback recording');
+        if (state.attempts >= PODCAST_UPLOAD_ATTEMPTS) continue;
+        state.attempts = (state.attempts || 0) + 1;
+        state.next = Date.now() + 900000 * Math.pow(2, state.attempts - 1);
+        props.setProperty(key, JSON.stringify(state));
+        sheet.getRange(i + 1, 12).setValue('Uploading stored WAV, attempt ' + state.attempts);
+        SpreadsheetApp.flush();
+        const file = DriveApp.getFileById(driveId);
+        if (file.getName() !== 'BearTheTruth-' + date + '-' + edition + '.wav' ||
+            file.getSize() !== Number(row[5])) throw Error('Recording identity or size mismatch');
+        const bytes = file.getBlob().getBytes();
+        validatePodcastWav_(bytes);
+        if (podcastWavDuration_(bytes) !== Number(row[4])) throw Error('Duration mismatch');
+        queuePodcastWav_(briefingCopy_(date, session), bytes);
+        markPodcastRow_(row, 'QUEUED', driveId, row[7], '');
+        props.setProperty(key, JSON.stringify({since:Date.now()}));
+      } catch (error) {
+        const prefix = state.attempts >= PODCAST_UPLOAD_ATTEMPTS ? 'Upload limit reached. ' : '';
+        const reason = prefix + 'Publication: ' + podcastError_(error);
+        console.error(date + ' ' + edition + ' ' + reason);
+        sheet.getRange(i + 1, 12).setValue(reason);
       }
-
-      if (!driveId) continue;
-
-      const bytes = DriveApp.getFileById(driveId).getBlob().getBytes();
-      if (bytes.length > 8000000) {
-        throw new Error('Recording is too large to queue.');
-      }
-      validatePodcastWav_(bytes);
-      queuePodcastWav_(briefingCopy_(date, session), bytes);
-      markPodcastRow_(row, 'QUEUED', driveId, '', '');
-      console.log('Queued existing recording. No new Drive file. ' + date + ' ' + edition);
     }
 
     if (!waiting) console.log('No private recordings waiting.');
@@ -343,7 +355,7 @@ function briefingCopy_(date, session) {
 }
 
 function queuePodcastWav_(meta, bytes) {
-  if (!bytes || bytes.length < 1000 || bytes.length > 8000000) {
+  if (!bytes || bytes.length < 1000 || bytes.length > PODCAST_WAV_LIMIT) {
     throw new Error('Recording is outside the queue size limit.');
   }
 
@@ -408,7 +420,9 @@ function queueFileExists_(date, edition) {
       }
     }
   );
-  return response.getResponseCode() === 200;
+  const code = response.getResponseCode();
+  if (code !== 200 && code !== 404) throw Error('Queue check HTTP ' + code);
+  return code === 200;
 }
 
 function podcastMp3Live_(date, edition) {
@@ -420,26 +434,19 @@ function podcastMp3Live_(date, edition) {
   if (response.getResponseCode() !== 200) return '';
   const bytes = response.getContent();
   if (!bytes || bytes.length < 1000 || bytes.length > 5000000) return '';
-  if (bytes[0] !== 0x49 && bytes[0] !== 0xFF) return '';
-  return url;
-}
-
-function deleteDriveFileForever_(id) {
-  if (!/^[A-Za-z0-9_-]{10,150}$/.test(id)) {
-    throw new Error('Unexpected Drive file id.');
-  }
-  const response = UrlFetchApp.fetch(
-    'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id),
-    {
-      method: 'delete',
-      muteHttpExceptions: true,
-      headers: {Authorization: 'Bearer ' + ScriptApp.getOAuthToken()}
-    }
-  );
-  const code = response.getResponseCode();
-  if (code !== 204 && code !== 200 && code !== 404) {
-    throw new Error('Drive delete HTTP ' + code);
-  }
+  if (!(bytes[0] === 73 && bytes[1] === 68 && bytes[2] === 51) &&
+      !((bytes[0] & 255) === 255 && (bytes[1] & 224) === 224)) return '';
+  const rss = UrlFetchApp.fetch(PODCAST_SITE + 'feed.xml', {muteHttpExceptions:true});
+  if (rss.getResponseCode() !== 200) throw Error('RSS HTTP ' + rss.getResponseCode());
+  const channel = XmlService.parse(rss.getContentText()).getRootElement().getChild('channel');
+  const matches = channel.getChildren('item').filter(item => {
+    const enc = item.getChild('enclosure');
+    return enc && enc.getAttribute('url')?.getValue() === url &&
+      enc.getAttribute('type')?.getValue() === 'audio/mpeg' &&
+      Number(enc.getAttribute('length')?.getValue()) === bytes.length &&
+      !!item.getChildText('title') && Number.isFinite(Date.parse(item.getChildText('pubDate')));
+  });
+  return matches.length === 1 ? url : '';
 }
 
 function podcastLogStatus_(date, session) {
@@ -716,7 +723,11 @@ function podcastAlreadyLogged_(date, session, fileId) {
     );
 }
 
-function logPodcastAudio_(date, session, count, file, bytes) {
+function podcastError_(error) {
+  return String(error.message || error).replace(/https?:\/\/\S+|github_pat_\S+|ghp_\S+/gi, '[redacted]').slice(0, 220);
+}
+
+function logPodcastAudio_(date, session, count, file, bytes, error) {
   const record = [
     date,
     session,
@@ -733,7 +744,7 @@ function logPodcastAudio_(date, session, count, file, bytes) {
       PODCAST_TZ,
       'yyyy-MM-dd HH:mm:ss'
     ),
-    ''
+    error ? 'Queue failed: ' + podcastError_(error) : ''
   ];
 
   writePodcastLog_(record);
@@ -769,7 +780,7 @@ function writePodcastLog_(record) {
 
   if (
     index >= 0 &&
-    rows[index][2] === 'GENERATED' &&
+    ['GENERATED','QUEUED','PUBLISHED'].includes(rows[index][2]) &&
     record[2] === 'ERROR'
   ) {
     return;
