@@ -14,6 +14,14 @@
     <itunes:image href="https://mraiwalmsley.github.io/bearthetruth_podcast/cover.png"/>
     <atom:link href="https://mraiwalmsley.github.io/bearthetruth_podcast/feed.xml" rel="self" type="application/rss+xml" />
     <item>
+      <title>29 December 2026 · UK Evening Briefing</title>
+      <description>The 29 December evening briefing covers FTSE 100 edges up 0.07% to 10,945.47 in thin trading for seventh straight gain; Wall Street slips intraday as US 10-year Treasury yield climbs further above 5%; Cuba severs diplomatic relations with US after Havana strike as volatility ticks higher; Tech faces China chip-curb deadline on 1 Jan as AAPL holds flat and Musk clarifies Grok 4.8.</description>
+      <guid isPermaLink="false">https://mraiwalmsley.github.io/bearthetruth_podcast/episodes/2026-12-29-evening.mp3</guid>
+      <pubDate>Tue, 29 Dec 2026 21:00:00 GMT</pubDate>
+      <itunes:duration>3:26</itunes:duration>
+      <enclosure url="https://mraiwalmsley.github.io/bearthetruth_podcast/episodes/2026-12-29-evening.mp3" length="1655468" type="audio/mpeg" />
+    </item>
+    <item>
       <title>29 December 2026 · UK Morning Briefing</title>
       <description>The 29 December morning briefing covers London Reopens After Christmas Break; FTSE 100 Called Higher as Asian Markets Climb; Wall Street Slips as Tighter China Chip Export Curbs Set to Become Law Without Signature; Geopolitical Risk Re-Emerges After US Military Strikes on Cuba; Oil Traders Watch Caribbean Shipping.</description>
       <guid isPermaLink="false">https://mraiwalmsley.github.io/bearthetruth_podcast/episodes/2026-12-29-morning.mp3</guid>
