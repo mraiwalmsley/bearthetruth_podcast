@@ -14,6 +14,14 @@
     <itunes:image href="https://mraiwalmsley.github.io/bearthetruth_podcast/cover.png"/>
     <atom:link href="https://mraiwalmsley.github.io/bearthetruth_podcast/feed.xml" rel="self" type="application/rss+xml" />
     <item>
+      <title>30 December 2026 · UK Evening Briefing</title>
+      <description>The 30 December evening briefing covers FTSE 100 closes at 10,948 in subdued year-end trade as Reckitt gains and RS Group slips 7.7%; Fed minutes signal further 2027 rate hikes as 10-year Treasury yield holds near 5.06%–5.08%; Oil drops over 2% on surprise 8.5M-barrel US crude build despite Hormuz tanker explosions; Wall Street mixed ahead of close as S&amp;P 500 seals first death cross since April 2025.</description>
+      <guid isPermaLink="false">https://mraiwalmsley.github.io/bearthetruth_podcast/episodes/2026-12-30-evening.mp3</guid>
+      <pubDate>Wed, 30 Dec 2026 21:00:00 GMT</pubDate>
+      <itunes:duration>4:24</itunes:duration>
+      <enclosure url="https://mraiwalmsley.github.io/bearthetruth_podcast/episodes/2026-12-30-evening.mp3" length="2119532" type="audio/mpeg" />
+    </item>
+    <item>
       <title>30 December 2026 · UK Morning Briefing</title>
       <description>The 30 December morning briefing covers FTSE 100 Called Higher Ahead of Fed Minutes as Brent Drops Toward $86 and Dollar Holds Near 22-Month High; Alphabet Shares Fall 1.6% After Google Discloses Theft of Code From Two Gemini AI Models; Micron Drops 4.5% to Lead US Tech Pullback as AI Networking Lifts Cisco to All-Time High.</description>
       <guid isPermaLink="false">https://mraiwalmsley.github.io/bearthetruth_podcast/episodes/2026-12-30-morning.mp3</guid>
