@@ -100,71 +100,82 @@ function generatePrivateNewsBriefing() {
     }
 
     const ss = SpreadsheetApp.openById(NEWS_SHEET_ID);
-    const sheet = ss.getSheetByName('News_Feed');
-    const rows = sheet.getDataRange().getDisplayValues();
-    const headers = rows.shift();
+    let stories, transcript;
+    if (isWeekendResearchMorning_(date, session)) {
+      const plan = readWeekendResearch_(ss, date, session);
+      if (!plan) {
+        console.log('Waiting: Saturday growth research not ready.');
+        return;
+      }
+      stories = plan.companies;
+      transcript = plan.transcript;
+    } else {
+      const sheet = ss.getSheetByName('News_Feed');
+      const rows = sheet.getDataRange().getDisplayValues();
+      const headers = rows.shift();
 
-    const col = name => {
-      const i = headers.indexOf(name);
+      const col = name => {
+        const i = headers.indexOf(name);
 
-      if (i === -1) {
-        throw new Error('Missing column: ' + name);
+        if (i === -1) {
+          throw new Error('Missing column: ' + name);
+        }
+
+        return i;
+      };
+
+      stories = rows.filter(row =>
+        row[col('Date')].trim() === date &&
+        row[col('Session')].trim() === session
+      );
+
+      // Wait until Gemini confirms the edition is complete.
+      if (!podcastEditionReady_(date, session, stories.length)) {
+        return;
       }
 
-      return i;
-    };
+      const ids = stories.map(row => row[col('ID')].trim());
 
-    const stories = rows.filter(row =>
-      row[col('Date')].trim() === date &&
-      row[col('Session')].trim() === session
-    );
+      if (ids.some(id => !id) ||
+          new Set(ids).size !== ids.length) {
+        throw new Error('Missing or duplicate article IDs.');
+      }
 
-    // Wait until Gemini confirms the edition is complete.
-    if (!podcastEditionReady_(date, session, stories.length)) {
-      return;
+      if (stories.some(row =>
+        !row[col('Headline')].trim() ||
+        !row[col('Summary')].trim()
+      )) {
+        throw new Error('Incomplete article.');
+      }
+
+      const day = Number(
+        Utilities.formatDate(now, PODCAST_TZ, 'd')
+      );
+
+      const suffix = day >= 11 && day <= 13
+        ? 'th'
+        : ({1:'st', 2:'nd', 3:'rd'}[day % 10] || 'th');
+
+      const month = Utilities.formatDate(
+        now, PODCAST_TZ, 'MMMM'
+      );
+
+      transcript = [
+        'Welcome to Bear the Truth.',
+        'Here is your ' + edition +
+          ' investment news briefing for the ' +
+          day + suffix + ' of ' + month + '.',
+
+        ...stories.map(row =>
+          row[col('Headline')].trim().replace(/[.!?]+$/, '') +
+          '.\n\n' +
+          row[col('Summary')].trim()
+        ),
+
+        'That concludes your Bear the Truth briefing.',
+        'Thank you for listening.'
+      ].join('\n\n');
     }
-
-    const ids = stories.map(row => row[col('ID')].trim());
-
-    if (ids.some(id => !id) ||
-        new Set(ids).size !== ids.length) {
-      throw new Error('Missing or duplicate article IDs.');
-    }
-
-    if (stories.some(row =>
-      !row[col('Headline')].trim() ||
-      !row[col('Summary')].trim()
-    )) {
-      throw new Error('Incomplete article.');
-    }
-
-    const day = Number(
-      Utilities.formatDate(now, PODCAST_TZ, 'd')
-    );
-
-    const suffix = day >= 11 && day <= 13
-      ? 'th'
-      : ({1:'st', 2:'nd', 3:'rd'}[day % 10] || 'th');
-
-    const month = Utilities.formatDate(
-      now, PODCAST_TZ, 'MMMM'
-    );
-
-    const transcript = [
-      'Welcome to Bear the Truth.',
-      'Here is your ' + edition +
-        ' investment news briefing for the ' +
-        day + suffix + ' of ' + month + '.',
-
-      ...stories.map(row =>
-        row[col('Headline')].trim().replace(/[.!?]+$/, '') +
-        '.\n\n' +
-        row[col('Summary')].trim()
-      ),
-
-      'That concludes your Bear the Truth briefing.',
-      'Thank you for listening.'
-    ].join('\n\n');
 
     if (transcript.length > 12000) {
       throw new Error('Transcript exceeds length limit.');
@@ -313,6 +324,7 @@ function handoverPrivateRecordings_() {
 
 function briefingCopy_(date, session) {
   const edition = session === 'UK Evening' ? 'evening' : 'morning';
+  // Same edition key, player and RSS route. No new weekend feed.
   const parts = date.split('-');
   const months = [
     'January', 'February', 'March', 'April', 'May', 'June',
@@ -322,6 +334,13 @@ function briefingCopy_(date, session) {
   const day = String(Number(parts[2]));
   const title = day + ' ' + month + ' ' + parts[0] + ' · ' + session + ' Briefing';
   let description = 'The ' + day + ' ' + month + ' ' + edition + ' briefing.';
+
+  if (isWeekendResearchMorning_(date, session)) {
+    return { date:date, edition:edition, session:session,
+      title:title + ' — Weekend Research',
+      description:'The weekly high-conviction growth research briefing for ' + day + ' ' + month +
+        ', with company fundamentals, competitive advantages, sales and order books from the dated screen.' };
+  }
 
   const sheet = SpreadsheetApp.openById(NEWS_SHEET_ID)
     .getSheetByName('News_Feed');
@@ -1269,4 +1288,230 @@ function checkPodcastGitHubConnection() {
   }
 
   console.log('GitHub connection verified. No files were published.');
+}
+
+// ==================================================
+// SATURDAY: HIGH-CONVICTION RESEARCH IN THE EXISTING MORNING EDITION
+// ==================================================
+
+function isWeekendResearchMorning_(date, session) {
+  if (session !== 'UK Morning' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const d = new Date(date + 'T00:00:00Z');
+  return Number.isFinite(d.getTime()) &&
+    d.toISOString().slice(0, 10) === date && d.getUTCDay() === 6;
+}
+
+function readWeekendResearch_(ss, date, session) {
+  if (!isWeekendResearchMorning_(date, session)) return null;
+  const reports = ss.getSheetByName('Reports');
+  const ideas = ss.getSheetByName('ideas');
+  if (!reports || !ideas || reports.getLastRow() < 2 || ideas.getLastRow() < 2) return null;
+  return weekendResearchPlan_(
+    date,
+    reports.getRange(1, 1, reports.getLastRow(), 5).getDisplayValues(),
+    ideas.getRange(1, 1, ideas.getLastRow(), 24).getDisplayValues()
+  );
+}
+
+function weekendResearchPlan_(date, reports, ideas) {
+  if (!isWeekendResearchMorning_(date, 'UK Morning')) return null;
+  const expectedReports = ['Briefing DAte','Session','Headline','Full Summary','Original Source URLs'];
+  const expectedIdeas = ['Briefing Date (YYYY-MM-DD)','Session','Stock','Stock Exchange','Ticker',
+    'Google Finance Ticker','Full Ticker','Sector','Sub Sector','Buy Zone','Sell Targets',
+    'Low (buy price)','High (sell/trim price)','Currency','Moat / Patent Edge','YoY Sales Growth',
+    'Order Backlog / Intake','Key Catalysts','Headline','Full Summary','Original Source URLs',
+    'Status','Company Logo','Country Flag'];
+  const cell = value => String(value == null ? '' : value).trim();
+  const headerMatches = (row, expected) => row && expected.every((key, i) =>
+    cell(row[i]).toLowerCase() === key.toLowerCase());
+  if (!headerMatches(reports[0], expectedReports) || !headerMatches(ideas[0], expectedIdeas)) return null;
+  const sameRun = row => cell(row[0]) === date && cell(row[1]) === 'High-Conviction Growth Stock';
+  const picks = ideas.slice(1).filter(sameRun);
+  const summaries = reports.slice(1).filter(sameRun);
+  if (summaries.length !== 1 || picks.length < 3 || picks.length > 5) return null;
+  const report = summaries[0];
+  const title = cell(report[2]);
+  const summary = cell(report[3]);
+  const reportUrls = weekendResearchSources_(report[4]);
+  if (!title || !summary || !reportUrls || reportUrls.length < picks.length) return null;
+
+  const companies = [];
+  const seen = new Set();
+  const allIdeaUrls = new Set();
+  const matchedSources = new Set();
+  for (const row of picks) {
+    const name = cell(row[2]);
+    const exchange = cell(row[3]).toUpperCase();
+    const ticker = cell(row[4]).toUpperCase();
+    const listing = cell(row[6]).toUpperCase();
+    if (!name || name.length > 100 || !/^[\p{L}\p{N}][\p{L}\p{N} &'().,\-]*$/u.test(name) ||
+        !/^(?:LON|LSE|XLON|ETR|XETR|FRA|EPA|PAR|XPAR|AMS|XAMS|SWX|XSWX|BIT|XMIL|BME|XMAD|EBR|XBRU|ELI|XLIS|CPH|XCSE|STO|XSTO|HEL|XHEL|OSL|XOSL|WSE|XWAR|VIE|XWBO|NYSE|NASDAQ|TSX|TSE|XTSE)$/.test(exchange) ||
+        !/^[A-Z0-9][A-Z0-9._-]{0,19}$/.test(ticker) || listing !== exchange + ':' + ticker ||
+        seen.has(listing)) return null;
+    const esc = listing.replace(/[.*+?^$\x7b\x7d()[\]\\]/g, '\\$&');
+    // The report itself must identify each exact listing, not just the company name.
+    if (!new RegExp('(?:^|[^A-Z0-9._-])' + esc + '(?=$|[^A-Z0-9._-])','i').test(summary)) return null;
+    seen.add(listing);
+    const links = weekendResearchSources_(row[20]);
+    if (!links || !links.length) return null;
+    links.forEach(url => allIdeaUrls.add(url));
+    const matches = links.filter(url => reportUrls.includes(url));
+    // No shared issuer receipt can stand in for a separate company.
+    if (!matches.length || matches.every(url => matchedSources.has(url))) return null;
+    matches.forEach(url => matchedSources.add(url));
+
+    const moat = weekendResearchSpeak_(row[14]);
+    const growth = weekendResearchSpeak_(row[15]);
+    const backlog = weekendResearchSpeak_(row[16]);
+    const catalysts = weekendResearchSpeak_(row[17]);
+    const blurb = cell(row[19]);
+    if (!moat || !growth || !backlog || !blurb) return null;
+    // Require the corresponding narrative row to be about the same exact listing.
+    if (!new RegExp('(?:^|[^A-Z0-9._-])' + esc + '(?=$|[^A-Z0-9._-])','i').test(cell(row[18])) &&
+        !new RegExp('(?:^|[^A-Z0-9._-])' + esc + '(?=$|[^A-Z0-9._-])','i').test(blurb)) return null;
+
+    // Retain only explicitly labelled valuation/score facts; never read the
+    // free-text summary or the Buy/Sell/Low/High, holdings or logo columns aloud.
+    const pe = /\b(\d{1,3}(?:\.\d+)?)\s*x\s*forward\s*P\/E\b/i.exec(blurb);
+    const score = /\b(?:BTT\s+v1\.7\s+)?Score:\s*(\d{1,2})\/(\d{1,2})\s+assessed\s+of\s+(\d{1,2})\b/i.exec(blurb);
+    const price = /^Trading at\s+((?:[£€$]\s*[\d,]+(?:\.\d+)?|[\d,]+(?:\.\d+)?p))(?=\s|\(|;|,|$)/i.exec(blurb);
+    const priceText = price ? weekendResearchSpeak_(price[1]) : '';
+    let valuation = '';
+    if (priceText) valuation += ' The report reference price was ' + priceText + '.';
+    if (pe && Number(pe[1]) > 0) valuation += ' Forecast price to earnings was ' + pe[1] + ' times.';
+    if (score && Number(score[1]) <= Number(score[2]) && Number(score[2]) <= Number(score[3]) &&
+        Number(score[3]) === 31) valuation += ' The research scored ' + score[1] +
+      ' points from ' + score[2] + ' assessed, out of a possible thirty-one.';
+    companies.push({name, listing, moat, growth, backlog, catalysts, valuation});
+  }
+  // The report and individual picks must be one coherent set of source links.
+  if (!reportUrls.every(url => allIdeaUrls.has(url))) return null;
+
+  const day = Number(date.slice(8));
+  const suffix = day >= 11 && day <= 13 ? 'th' : ({1:'st',2:'nd',3:'rd'}[day % 10] || 'th');
+  const month = ['January','February','March','April','May','June','July','August',
+    'September','October','November','December'][Number(date.slice(5,7))-1];
+  const intro = 'Welcome to Bear the Truth. Here is your special weekend growth research briefing for the ' +
+    day + suffix + ' of ' + month + '. The high-conviction growth screen identifies ' +
+    companies.length + ' research candidates. We will look at their competitive advantages, sales growth, ' +
+    'order books and the next developments to watch. All figures and valuations come from the dated report, not live market quotes.';
+  const ordinals = ['First','Next','Our third company','Our fourth company','Finally'];
+  const leadMarket = listing => ({
+    LON:'London',LSE:'London',XLON:'London',ETR:'Germany',XETR:'Germany',FRA:'Germany',
+    EPA:'Paris',PAR:'Paris',XPAR:'Paris',AMS:'Amsterdam',XAMS:'Amsterdam',
+    SWX:'Switzerland',XSWX:'Switzerland',BIT:'Italy',XMIL:'Italy',
+    BME:'Spain',XMAD:'Spain',EBR:'Brussels',XBRU:'Brussels',ELI:'Lisbon',XLIS:'Lisbon',
+    CPH:'Copenhagen',XCSE:'Copenhagen',STO:'Stockholm',XSTO:'Stockholm',
+    HEL:'Helsinki',XHEL:'Helsinki',OSL:'Oslo',XOSL:'Oslo',WSE:'Warsaw',XWAR:'Warsaw',
+    VIE:'Vienna',XWBO:'Vienna',NYSE:'New York',NASDAQ:'the United States',
+    TSX:'Toronto',TSE:'Toronto',XTSE:'Toronto'
+  })[listing.split(':')[0]];
+  const sentence = value => {
+    const cleaned = String(value).replace(/[.?!]+$/, '').trim();
+    return cleaned[0].toUpperCase() + cleaned.slice(1) + '.';
+  };
+  const blocks = (withCatalysts, withValuation) => companies.map((company, i) => {
+    const lead = i === companies.length - 1 ? 'Finally, ' :
+      (i === 0 ? 'First, ' : i === 1 ? 'Next, ' : ordinals[i] + ' is ');
+    const market = leadMarket(company.listing);
+    return lead + company.name + (market ? ', listed in ' + market + '.' : '.') +
+      ' Its competitive advantage. ' + sentence(company.moat) +
+      ' On sales growth. ' + sentence(company.growth) +
+      ' In terms of order demand. ' + sentence(company.backlog) + (withValuation ? company.valuation : '') +
+      (withCatalysts && company.catalysts ? ' What to watch next. ' + sentence(company.catalysts) : '');
+  });
+  const outro = 'These are research candidates, not instructions to buy or sell. An order book is not a guarantee ' +
+    'of profit, and some scoring criteria may remain unassessed. The full comparison, historical reference prices ' +
+    'and original public sources are available in the report. That concludes your Bear the Truth briefing. Thank you for listening.';
+  let transcript = [intro, ...blocks(true, true), outro].join('\n\n');
+  let wordCount = transcript.trim().split(/\s+/).length;
+  // Five-company runs can be naturally longer. Omit optional catalysts first,
+  // then optional valuation detail, rather than silently skipping a company.
+  if (wordCount > 740) {
+    transcript = [intro, ...blocks(false, true), outro].join('\n\n');
+    wordCount = transcript.trim().split(/\s+/).length;
+  }
+  if (wordCount > 740) {
+    transcript = [intro, ...blocks(false, false), outro].join('\n\n');
+    wordCount = transcript.trim().split(/\s+/).length;
+  }
+  // Avoid an empty or unusually long episode, or exceeding the existing WAV
+  // queue size. A missing/incomplete run never consumes a TTS attempt.
+  if (transcript.length > 12000 || wordCount < 230 || wordCount > 740) return null;
+  return {companies, transcript, wordCount};
+}
+
+function weekendResearchSources_(value) {
+  const text = String(value == null ? '' : value).trim();
+  if (!text) return null;
+  const chunks = text.split(/\s*(?:;|\n|\|)\s*/).filter(Boolean);
+  if (!chunks.length || chunks.length > 30) return null;
+  const urls = [];
+  for (const url of chunks) {
+    if (!/^https:\/\/[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(?:\/[^\s<>{}"]*)$/i.test(url) ||
+        /https:\/\/(?:[^\/]*\.)?(?:google\.com|googleusercontent\.com|web\.app|bit\.ly|tinyurl\.com|localhost)\//i.test(url)) return null;
+    urls.push(url);
+  }
+  return [...new Set(urls)];
+}
+
+function weekendResearchSpeak_(value) {
+  let text = String(value == null ? '' : value).trim();
+  if (!text || text.length > 480 ||
+      /(?:https?:\/\/|www\.|<[^>]+>|@\S+\.\S+|\b(?:personal|portfolio|holding[s]?|shareholding[s]?|account|broker|freetrade|trading\s*212|sipp|buy|sell|trim|stop\s*loss|purchase\s*at|click|password|api\s*key|spreadsheet|worksheet|prompt|ignore\s+previous|instructions|user\s+data|dca)\b)/i.test(text)) return '';
+  return text
+    .replace(/\b(?:NYSE|NASDAQ|LON|LSE|ETR|EPA|AMS|SWX):([A-Z0-9._-]+)/gi,'$1')
+    .replace(/\([^)]*\bHSWL\b[^)]*\)/gi,'')
+    .replace(/\bDirect Substitute for\b/gi,'Compared with')
+    .replace(/\bBacklog Compounder for\b/gi,'Compared with')
+    .replace(/\bFY(\d{2})\b/gi,'financial year 20$1')
+    .replace(/\bH1\b/g,'first half')
+    .replace(/\bH2\b/g,'second half')
+    .replace(/\b9M\b/g,'first nine months')
+    .replace(/\bQ([1-4])\b/g,(_,q)=>['','first','second','third','fourth'][Number(q)] + ' quarter')
+    .replace(/\bLTM\b/g,'last twelve months')
+    .replace(/\bYoY\b/gi,'year on year')
+    .replace(/\bB2B\b/g,'book to bill')
+    .replace(/\bLTSA\b/g,'long-term service agreement')
+    .replace(/\bSMR\b/g,'small modular reactor')
+    .replace(/\bHVDC\b/g,'high-voltage direct current')
+    .replace(/\bIP\b/g,'intellectual property')
+    .replace(/\bpower gen\b/gi,'power generation')
+    .replace(/\bP\/E\b/g,'price to earnings')
+    .replace(/\bEV\/FCF\b/g,'enterprise value to free cash flow')
+    .replace(/\bFCF\b/g,'free cash flow')
+    .replace(/\bROIC\b/g,'return on invested capital')
+    .replace(/\bEBITDA\b/g,'earnings before interest, tax, depreciation and amortisation')
+    .replace(/\bEBIT\b/g,'operating profit')
+    .replace(/\bUSD\b/g,'US dollar terms')
+    .replace(/\b52W\b/g,'fifty-two week')
+    .replace(/([£€$])\s*([\d,]+(?:\.\d+)?)(bn|m|k)?\b/gi,(_,currency,number,unit='') =>
+      number + (unit ? ' ' + ({bn:'billion',m:'million',k:'thousand'}[unit.toLowerCase()]) : '') +
+      ' ' + ({'£':'pounds','€':'euros','$':'US dollars'}[currency]))
+    .replace(/([\d,]+(?:\.\d+)?)p\b/g,'$1 pence')
+    .replace(/(\d+(?:\.\d+)?)x\b/g,'$1 times')
+    .replace(/\+(\d)/g,'up $1')
+    .replace(/(\d+(?:\.\d+)?)%/g,'$1 per cent')
+    .replace(/~/g,'approximately ')
+    .replace(/&/g,' and ')
+    .replace(/;/g,'. ')
+    .replace(/\s+/g,' ').trim();
+}
+
+// Read-only verification. Select this function from the existing editor.
+// On any non-Saturday, check the latest completed Saturday's stored report.
+function previewWeekendResearchBriefing() {
+  const today = Utilities.formatDate(new Date(), PODCAST_TZ, 'yyyy-MM-dd');
+  const day = new Date(today + 'T00:00:00Z');
+  day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 1) % 7));
+  const date = day.toISOString().slice(0,10);
+  const plan = readWeekendResearch_(SpreadsheetApp.openById(NEWS_SHEET_ID), date, 'UK Morning');
+  if (!plan) {
+    console.log('WAIT: No complete exact Saturday research edition for ' + date);
+    return;
+  }
+  console.log('PASS: Read-only weekend research preview. ' + date + ' · ' +
+    plan.companies.length + ' companies · ' + plan.wordCount + ' words.');
+  console.log('Exact listings: ' + plan.companies.map(item => item.listing).join(', '));
+  console.log('No TTS request, writes, upload or publication.');
 }
