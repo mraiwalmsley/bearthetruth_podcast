@@ -14,6 +14,14 @@
     <itunes:image href="https://mraiwalmsley.github.io/bearthetruth_podcast/cover.png"/>
     <atom:link href="https://mraiwalmsley.github.io/bearthetruth_podcast/feed.xml" rel="self" type="application/rss+xml" />
     <item>
+      <title>31 December 2026 · UK Evening Briefing</title>
+      <description>The 31 December evening briefing covers FTSE 100 closes at 10,960.29 to finish 2026 up 10.4% for sixth straight annual gain; US 10-year Treasury yield surges to 5.19% (highest since 2001) on Iran strike fears; Wall Street slides intraday on final day of 2026 as S&amp;P 500 falls 1.35% to 7,232; Comex copper jumps over 10% to $6.03/lb on 15% US tariff shock, lifting FCX and miners.</description>
+      <guid isPermaLink="false">https://mraiwalmsley.github.io/bearthetruth_podcast/episodes/2026-12-31-evening.mp3</guid>
+      <pubDate>Thu, 31 Dec 2026 21:00:00 GMT</pubDate>
+      <itunes:duration>4:43</itunes:duration>
+      <enclosure url="https://mraiwalmsley.github.io/bearthetruth_podcast/episodes/2026-12-31-evening.mp3" length="2266796" type="audio/mpeg" />
+    </item>
+    <item>
       <title>31 December 2026 · UK Morning Briefing</title>
       <description>The 31 December morning briefing covers New Year's Eve Half-Day in London as Wall Street Trades Full Session; Asian Markets Mixed to Lower; Wall Street Drops for Third Straight Day as Fed Minutes Signal Further 2027 Rate Hikes; SpaceX Shares Dip 2.3% After Report on Anthropic AI Training; Musk Disputes Account.</description>
       <guid isPermaLink="false">https://mraiwalmsley.github.io/bearthetruth_podcast/episodes/2026-12-31-morning.mp3</guid>
