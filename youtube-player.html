@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://www.youtube.com https://s.ytimg.com; style-src 'unsafe-inline'; frame-src https://www.youtube-nocookie.com https://www.youtube.com; img-src data: https://i.ytimg.com; connect-src https://www.youtube.com https://s.ytimg.com; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>YouTube player</title>
+<style>body {margin:0;background:#fff;color:#334155;font:13px system-ui,sans-serif} #player {border:0;display:block;width:100%;height:calc(100vh - 38px);min-height:200px} #status {padding:6px 4px;min-height:22px;overflow-wrap:anywhere} #start {margin:8px;padding:12px;min-height:44px;font:inherit;color:#fff;background:#164b9b;border:0;border-radius:5px} [hidden]{display:none!important}</style>
+</head>
+<body>
+<button id="start" hidden type="button">Play public video at 1.5×</button>
+<main id="container"></main>
+<div id="status" role="status" aria-live="polite">Checking player request…</div>
+<script>
+(() => {
+  "use strict";
+  const PUBLIC_ORIGIN = "https://mraiwalmsley.github.io";
+  const APPROVED_PARENTS = new Set(["https://andys-portfolio-9e354.web.app"]);
+  const PREF = 1.5;
+  const status = document.getElementById("status"), container = document.getElementById("container"), start = document.getElementById("start");
+  const params = new URLSearchParams(location.hash.slice(1)), id = params.get("v"), nonce = params.get("nonce");
+  const framed = window.parent !== window;
+  let parentOrigin = "";
+  try { parentOrigin = document.referrer ? new URL(document.referrer).origin : ""; } catch {}
+  // Never load YouTube for an unapproved framing origin or malformed input.
+  if (location.origin !== PUBLIC_ORIGIN || !/^[A-Za-z0-9_-]{11}$/.test(id||"") ||
+      (framed && (!APPROVED_PARENTS.has(parentOrigin) || !/^[a-f0-9]{32}$/.test(nonce||"")))) {
+    status.textContent="Invalid or unapproved player request.";
+    return;
+  }
+  let started=false, player, ready=false, requestSent=false, verified=false, preferredConfirmed=false, stopped=false, rateTimer=0, startupTimer=0;
+  const emit = (event, extra={}) => {
+    if (framed) window.parent.postMessage({type:"BTT_YT_STATE_V1",videoId:id,nonce,event,...extra},parentOrigin);
+  };
+  const setStatus = text => { status.textContent=text; };
+  const fail = code => {
+    if (stopped) return;
+    stopped=true; clearTimeout(startupTimer); clearTimeout(rateTimer);
+    setStatus("Automatic playback unavailable (player "+code+"). Use the standard YouTube player.");
+    emit("error",{code});
+  };
+  const speed = rate => {
+    if (!Number.isFinite(rate) || rate <= 0 || rate > 4) return;
+    verified=true; if (rate===PREF) { preferredConfirmed=true; clearTimeout(rateTimer); }
+    let playing=false;
+    try { playing=player.getPlayerState()===1; } catch {}
+    setStatus((playing ? "Playback speed: " : "Player speed set: ")+rate+"×"+(playing?"":"; starts when playing."));
+    emit("rate",{rate,playing});
+  };
+  const tryRate = () => {
+    if (!ready || requestSent || stopped) return;
+    const available=player.getAvailablePlaybackRates(), state=player.getPlayerState();
+    if (!Array.isArray(available) || !available.includes(PREF)) {
+      if (state===1) setStatus("1.5× unavailable for this video. Use the native speed setting.");
+      return;
+    }
+    requestSent=true;
+    player.setPlaybackRate(PREF);
+    if (player.getPlaybackRate()===PREF) speed(PREF);
+    if (!preferredConfirmed) rateTimer=setTimeout(() => {
+      if (!preferredConfirmed && !stopped) setStatus("1.5× not confirmed. Use the native speed setting.");
+    },3000);
+  };
+  function begin() {
+    if (started) return; started=true; start.hidden=true;
+    setStatus("Preparing 1.5× playback…");
+    const frame=document.createElement("iframe");
+    const embed=new URL("https://www.youtube-nocookie.com/embed/"+id);
+    embed.searchParams.set("autoplay","1");
+    embed.searchParams.set("playsinline","1");
+    embed.searchParams.set("controls","1");
+    embed.searchParams.set("enablejsapi","1");
+    embed.searchParams.set("origin",PUBLIC_ORIGIN);
+    if (framed) embed.searchParams.set("widget_referrer",parentOrigin+"/");
+    frame.id="player"; frame.title="YouTube video"; frame.src=embed.href;
+    frame.referrerPolicy="strict-origin-when-cross-origin";
+    frame.allow="autoplay; encrypted-media; fullscreen; picture-in-picture";
+    frame.allowFullscreen=true;
+    container.append(frame);
+    startupTimer=setTimeout(()=>{ if (!ready) fail("timeout"); },12000);
+    window.onYouTubeIframeAPIReady=()=>{
+      try {
+        player=new YT.Player("player",{events:{
+          onReady:ev=>{
+            if(stopped) return;
+            player=ev.target; ready=true; clearTimeout(startupTimer); emit("ready");
+            try { tryRate(); player.playVideo(); } catch { fail("api"); }
+          },
+          onStateChange:ev=>{
+            if(stopped || !ready) return;
+            if(ev.data===1 || ev.data===5) {
+              try { tryRate(); if(verified) speed(player.getPlaybackRate()); } catch { fail("api"); }
+            }
+          },
+          onPlaybackRateChange:ev=>{ if(!stopped) speed(ev.data); },
+          onAutoplayBlocked:()=>{if(!stopped){setStatus("Tap Play in the video. Preferred speed is 1.5× if supported.");emit("autoplay-blocked");}},
+          onError:ev=>fail(Number.isInteger(ev.data)?String(ev.data):"api")
+        }});
+      } catch { fail("api"); }
+    };
+    const sdk=document.createElement("script");
+    sdk.src="https://www.youtube.com/iframe_api"; sdk.onerror=()=>fail("sdk"); document.head.append(sdk);
+  }
+  if (framed) begin(); else { start.hidden=false; start.addEventListener("click",begin);setStatus("Ready for a public video test. Nothing loads until Play is tapped."); }
+})();
+</script>
+</body>
+</html>
