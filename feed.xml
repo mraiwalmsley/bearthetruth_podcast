@@ -14,6 +14,14 @@
     <itunes:image href="https://mraiwalmsley.github.io/bearthetruth_podcast/cover.png"/>
     <atom:link href="https://mraiwalmsley.github.io/bearthetruth_podcast/feed.xml" rel="self" type="application/rss+xml" />
     <item>
+      <title>1 January 2027 · UK Morning Briefing</title>
+      <description>The 1 January morning briefing covers New Year's Day Global Closure: Markets Reopen Monday 4 January After FTSE 100 Ends 2026 Up 10.3%; Wall Street Slides on Final Day of 2026 as Tech Weakness Drags Major US Indices Down Nearly 1%; Brent Crude Surges 7.1% to End 2026 at $90.33/bbl Amid Iran Strike Concerns and Red Sea Mine Reports.</description>
+      <guid isPermaLink="false">https://mraiwalmsley.github.io/bearthetruth_podcast/episodes/2027-01-01-morning.mp3</guid>
+      <pubDate>Fri, 01 Jan 2027 08:00:00 GMT</pubDate>
+      <itunes:duration>3:32</itunes:duration>
+      <enclosure url="https://mraiwalmsley.github.io/bearthetruth_podcast/episodes/2027-01-01-morning.mp3" length="1701356" type="audio/mpeg" />
+    </item>
+    <item>
       <title>31 December 2026 · UK Evening Briefing</title>
       <description>The 31 December evening briefing covers FTSE 100 closes at 10,960.29 to finish 2026 up 10.4% for sixth straight annual gain; US 10-year Treasury yield surges to 5.19% (highest since 2001) on Iran strike fears; Wall Street slides intraday on final day of 2026 as S&amp;P 500 falls 1.35% to 7,232; Comex copper jumps over 10% to $6.03/lb on 15% US tariff shock, lifting FCX and miners.</description>
       <guid isPermaLink="false">https://mraiwalmsley.github.io/bearthetruth_podcast/episodes/2026-12-31-evening.mp3</guid>
